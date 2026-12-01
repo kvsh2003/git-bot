@@ -24,7 +24,7 @@ const securityHeaders = [
 ];
 
 const nextConfig: NextConfig = {
-  output: "standalone",
+  ...(process.env.VERCEL ? {} : { output: "standalone" }),
   poweredByHeader: false,
   serverExternalPackages: ["mongoose", "pino", "nodemailer", "@octokit/app", "@octokit/rest"],
   turbopack: {
