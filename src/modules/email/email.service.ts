@@ -94,7 +94,7 @@ export function renderNotificationEmail(input: {
   sourceBranch: string;
   destinationBranch: string;
   prUrl: string;
-  dashboardUrl: string;
+  dashboardUrl?: string;
   conflictingFiles?: string[];
   aiReview?: EmailAIReviewSummary;
   details?: string;
@@ -225,8 +225,7 @@ export function renderNotificationEmail(input: {
         <strong>Recommended Next Action:</strong><br/>${escapeHtml(meta.action)}
       </div>
       <div style="margin-top:20px;">
-        <a href="${escapeHtml(input.prUrl)}" style="display:inline-block;padding:10px 16px;background:#0f172a;color:#ffffff;text-decoration:none;border-radius:6px;font-size:13px;font-weight:500;margin-right:8px;">Open GitHub PR</a>
-        <a href="${escapeHtml(input.dashboardUrl)}" style="display:inline-block;padding:10px 16px;background:#f97316;color:#ffffff;text-decoration:none;border-radius:6px;font-size:13px;font-weight:500;">View Dashboard Report</a>
+        <a href="${escapeHtml(input.prUrl)}" style="display:inline-block;padding:10px 16px;background:#0f172a;color:#ffffff;text-decoration:none;border-radius:6px;font-size:13px;font-weight:500;">Open GitHub PR</a>
       </div>
     </div>
     <div style="padding:14px 24px;background:#f8fafc;border-top:1px solid #e2e8f0;font-size:11px;color:#64748b;">
@@ -273,7 +272,6 @@ export function renderNotificationEmail(input: {
     "",
     `Recommended Next Action: ${meta.action}`,
     `GitHub PR: ${input.prUrl}`,
-    `Dashboard Report: ${input.dashboardUrl}`,
   ]
     .filter(Boolean)
     .join("\n");
