@@ -21,6 +21,7 @@ export function isSmtpConfigured(): boolean {
   return Boolean(env.SMTP_HOST && env.SMTP_USER && env.SMTP_PASSWORD);
 }
 
+
 export function createSmtpTransporter(): Transporter {
   const env = getEnv();
   return nodemailer.createTransport({
