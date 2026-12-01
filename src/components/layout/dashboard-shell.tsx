@@ -113,11 +113,11 @@ export function DashboardShell({
       <div className="flex h-14 items-center justify-between border-b border-slate-200 px-3.5 dark:border-slate-800">
         <Link href="/dashboard" className="flex items-center gap-2.5 overflow-hidden">
           <Image
-            src="/logo/kaishi-bot.svg"
+            src="/logo/kaishi-logo.png"
             alt="Kaishi AI DevOps"
-            width={28}
-            height={28}
-            className="h-7 w-7 shrink-0 rounded-md"
+            width={30}
+            height={30}
+            className="h-7 w-7 shrink-0 rounded-md object-cover"
           />
           {!collapsed && (
             <div className="min-w-0 leading-tight">

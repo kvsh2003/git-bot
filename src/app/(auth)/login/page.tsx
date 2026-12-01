@@ -54,11 +54,12 @@ export default function LoginPage() {
       <div className="w-full max-w-md space-y-6">
         <div className="flex flex-col items-center text-center">
           <Image
-            src="/logo/kaishi-bot.svg"
+            src="/logo/kaishi-logo.png"
             alt="Kaishi AI DevOps"
-            width={44}
-            height={44}
-            className="h-11 w-11 rounded-xl shadow-sm"
+            width={52}
+            height={52}
+            priority
+            className="h-13 w-13 rounded-xl object-cover shadow-sm"
           />
           <h1 className="mt-3 text-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
             Kaishi AI DevOps
