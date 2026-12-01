@@ -1,0 +1,16 @@
+node_modules
+.next
+dist
+.git
+.env
+.env.*
+!.env.example
+secrets/
+*.pem
+*.key
+*.p12
+coverage
+playwright-report
+test-results
+.DS_Store
+

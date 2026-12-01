@@ -1,0 +1,69 @@
+services:
+  mongodb:
+    image: mongo:7
+    container_name: kaishi-mongodb
+    restart: unless-stopped
+    # Do not expose MongoDB publicly in production; internal network only
+    expose:
+      - "27017"
+    volumes:
+      - kaishi_mongodb_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - kaishi_internal
+
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: web
+    container_name: kaishi-web
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      MONGODB_URI: ${MONGODB_URI:-mongodb://mongodb:27017/kaishi_ai_devops}
+    ports:
+      - "${APP_PORT:-3000}:3000"
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    networks:
+      - kaishi_internal
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: worker
+    container_name: kaishi-worker
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      MONGODB_URI: ${MONGODB_URI:-mongodb://mongodb:27017/kaishi_ai_devops}
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    stop_grace_period: 30s
+    networks:
+      - kaishi_internal
+
+volumes:
+  kaishi_mongodb_data:
+
+networks:
+  kaishi_internal:
+    driver: bridge
+
