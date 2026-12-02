@@ -80,11 +80,11 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   const correlationId = getCorrelationId(req.headers);
   try {
-    const user = await requirePermission("organizations:manage");
     await connectDatabase();
     const parsed = orgActionSchema.parse(await req.json());
 
     if (parsed.action === "sync_all") {
+      const user = await requirePermission("repositories:sync");
       const result = await syncAllInstallations();
       await recordAuditLog({
         actor: user,
@@ -97,6 +97,7 @@ export async function POST(req: NextRequest) {
       return apiSuccess(result, 200, { correlationId });
     }
 
+    const user = await requirePermission("organizations:manage");
     assertOrganizationScope(user, parsed.organizationId);
     const updated = await OrganizationModel.findByIdAndUpdate(
       parsed.organizationId,

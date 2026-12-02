@@ -5,7 +5,8 @@ import { promisify } from "util";
 import { getEnv, validateEnvSafe } from "@/config/env";
 import { checkDatabaseHealth, connectDatabase } from "@/lib/database/connection";
 import {
-  isGitHubAppConfigured,
+  isGitHubAppConfiguredAsync,
+  resolveGitHubAppRuntimeConfig,
   resolveGitHubPrivateKeyPath,
   verifyGitHubAppConnection,
 } from "@/lib/github/app";
@@ -192,7 +193,8 @@ export async function runFullIntegrationVerification(options?: {
   }
 
   // 5 & 6. GitHub App Authentication, Permissions & Installations/Repositories
-  if (!isGitHubAppConfigured()) {
+  const ghRuntimeCfg = await resolveGitHubAppRuntimeConfig().catch(() => null);
+  if (!(await isGitHubAppConfiguredAsync())) {
     const resolvedPem = resolveGitHubPrivateKeyPath();
     services.push({
       key: "github_app",
@@ -251,7 +253,9 @@ export async function runFullIntegrationVerification(options?: {
   }
 
   // 7. GitHub Webhook Signature Validation
-  if (!env.GITHUB_WEBHOOK_SECRET) {
+  const effectiveWebhookSecret =
+    ghRuntimeCfg?.webhookSecret || env.GITHUB_WEBHOOK_SECRET;
+  if (!effectiveWebhookSecret) {
     services.push({
       key: "github_webhook",
       name: "GitHub Webhook HMAC-SHA256",
@@ -262,17 +266,17 @@ export async function runFullIntegrationVerification(options?: {
     });
   } else {
     const sampleBody = Buffer.from('{"zen":"kaishi-webhook-self-test"}', "utf8");
-    const validSig = computeGitHubSignature(sampleBody, env.GITHUB_WEBHOOK_SECRET);
-    const acceptValid = verifyGitHubWebhookSignature(sampleBody, validSig, env.GITHUB_WEBHOOK_SECRET);
+    const validSig = computeGitHubSignature(sampleBody, effectiveWebhookSecret);
+    const acceptValid = verifyGitHubWebhookSignature(sampleBody, validSig, effectiveWebhookSecret);
     const rejectBad = !verifyGitHubWebhookSignature(
       sampleBody,
       "sha256=" + "0".repeat(64),
-      env.GITHUB_WEBHOOK_SECRET
+      effectiveWebhookSecret
     );
     const rejectTampered = !verifyGitHubWebhookSignature(
       Buffer.from('{"zen":"tampered"}', "utf8"),
       validSig,
-      env.GITHUB_WEBHOOK_SECRET
+      effectiveWebhookSecret
     );
     const ok = acceptValid && rejectBad && rejectTampered;
     services.push({
@@ -280,12 +284,12 @@ export async function runFullIntegrationVerification(options?: {
       name: "GitHub Webhook HMAC-SHA256",
       status: ok ? "CONNECTED" : "FAILED",
       summary: ok
-        ? `Constant-time HMAC-SHA256 verification self-test passed (secret length=${env.GITHUB_WEBHOOK_SECRET.length})`
+        ? `Constant-time HMAC-SHA256 verification self-test passed (secret length=${effectiveWebhookSecret.length})`
         : "Webhook HMAC verification self-test failed",
       details: {
         endpoint: `${env.APP_URL.replace(/\/$/, "")}/api/webhooks/github`,
-        secretLength: env.GITHUB_WEBHOOK_SECRET.length,
-        strongSecret: env.GITHUB_WEBHOOK_SECRET.length >= 32,
+        secretLength: effectiveWebhookSecret.length,
+        strongSecret: effectiveWebhookSecret.length >= 32,
       },
     });
   }

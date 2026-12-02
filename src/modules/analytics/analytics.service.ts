@@ -17,7 +17,7 @@ import {
 } from "@/models";
 import { getEnv, getIntegrationReadiness } from "@/config/env";
 import { getQueueHealthSummary } from "@/lib/queue/job-queue";
-import { getInstallationRateLimit, isGitHubAppConfigured } from "@/lib/github/app";
+import { getInstallationRateLimit, isGitHubAppConfiguredAsync } from "@/lib/github/app";
 import { buildTenantQuery } from "@/lib/auth/rbac";
 import type { SessionUser } from "@/types";
 
@@ -120,7 +120,7 @@ export async function getDashboardOverview(user: SessionUser, organizationId?: s
   const integrationStatus = getIntegrationReadiness();
 
   let githubRateLimit: { limit: number; remaining: number; resetAt: string } | null = null;
-  if (firstActiveInstallation && isGitHubAppConfigured()) {
+  if (firstActiveInstallation && (await isGitHubAppConfiguredAsync())) {
     githubRateLimit = await getInstallationRateLimit(firstActiveInstallation.installationId);
   }
 

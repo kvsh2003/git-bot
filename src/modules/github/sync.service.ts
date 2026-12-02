@@ -8,7 +8,9 @@ import {
   GitHubInstallationModel,
   OrganizationModel,
   RepositoryModel,
+  UserModel,
 } from "@/models";
+import { sanitizeRegexInput } from "@/utils/format";
 import { recordActivityLog, recordAuditLog } from "@/modules/audit/audit.service";
 import { ensureUniversalDefaultRules } from "@/modules/automation/defaults.service";
 import { logger } from "@/lib/logger";
@@ -23,6 +25,23 @@ export function detectTechnologyStack(language?: string | null): string {
   if (normalized === "go") return "Go";
   if (normalized === "rust") return "Rust";
   return language;
+}
+
+async function linkOrganizationToMatchingUsers(
+  organizationId: unknown,
+  githubAccountId: number,
+  githubLogin: string
+): Promise<void> {
+  const loginRegex = new RegExp(`^${sanitizeRegexInput(githubLogin)}$`, "i");
+  await UserModel.updateMany(
+    {
+      $or: [
+        { githubUserId: String(githubAccountId) },
+        { githubUsername: loginRegex },
+      ],
+    },
+    { $addToSet: { organizationIds: organizationId } }
+  ).catch(() => {});
 }
 
 export async function syncAllInstallations(): Promise<{
@@ -83,6 +102,8 @@ export async function syncAllInstallations(): Promise<{
         },
         { upsert: true, returnDocument: "after" }
       );
+
+      await linkOrganizationToMatchingUsers(org._id, account.id, login);
 
       await GitHubInstallationModel.findOneAndUpdate(
         { installationId: inst.id },
@@ -302,6 +323,8 @@ export async function handleInstallationWebhookEvent(
     },
     { upsert: true, returnDocument: "after" }
   );
+
+  await linkOrganizationToMatchingUsers(org._id, account.id, account.login);
 
   await GitHubInstallationModel.findOneAndUpdate(
     { installationId: inst.id },

@@ -5,6 +5,7 @@ import { requirePermission } from "@/lib/auth/session";
 import { IntegrationConfigModel } from "@/models";
 import { encryptSecret } from "@/lib/security/encryption";
 import { resetGitHubAppCache, verifyGitHubAppConnection } from "@/lib/github/app";
+import { syncAllInstallations } from "@/modules/github/sync.service";
 import { recordAuditLog } from "@/modules/audit/audit.service";
 import { apiSuccess, AppError, getCorrelationId, handleRouteError } from "@/lib/api/response";
 
@@ -75,7 +76,7 @@ export async function POST(req: NextRequest) {
 
     resetGitHubAppCache();
 
-    // Immediately verify the saved configuration against GitHub
+    // Immediately verify the saved configuration against GitHub and sync installations
     const verify = await verifyGitHubAppConnection();
     await IntegrationConfigModel.updateOne(
       { provider: "GITHUB_APP" },
@@ -87,6 +88,15 @@ export async function POST(req: NextRequest) {
         },
       }
     );
+
+    let syncSummary: {
+      installationsSynced: number;
+      repositoriesSynced: number;
+      errors: string[];
+    } | null = null;
+    if (verify.ok && (verify.installationsCount ?? 0) > 0) {
+      syncSummary = await syncAllInstallations().catch(() => null);
+    }
 
     await recordAuditLog({
       actor: user,
@@ -110,6 +120,7 @@ export async function POST(req: NextRequest) {
         verified: verify.ok,
         appName: verify.appName,
         installationsCount: verify.installationsCount,
+        ...(syncSummary ? { sync: syncSummary } : {}),
         error: verify.error,
       },
       200,

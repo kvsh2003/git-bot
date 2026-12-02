@@ -73,6 +73,7 @@ const ROLE_PERMISSIONS: Record<UserRole, readonly Permission[]> = {
   ADMIN: [
     "integrations:test",
     "organizations:view",
+    "organizations:manage",
     "repositories:view",
     "repositories:manage",
     "repositories:sync",
