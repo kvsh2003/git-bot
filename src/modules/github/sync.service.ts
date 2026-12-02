@@ -148,6 +148,96 @@ export async function syncAllInstallations(): Promise<{
   return { installationsSynced, repositoriesSynced, errors };
 }
 
+export async function syncSingleInstallationById(
+  installationId: number,
+  linkingUserId?: string
+): Promise<{
+  organizationId: string;
+  accountLogin: string;
+  repositoriesSynced: number;
+}> {
+  await connectDatabase();
+  await ensureUniversalDefaultRules().catch(() => {});
+
+  const app = await getGitHubAppAsync();
+  const { data: inst } = await app.octokit.request(
+    "GET /app/installations/{installation_id}",
+    { installation_id: installationId }
+  );
+
+  const account = inst.account as {
+    id: number;
+    login?: string;
+    name?: string;
+    type?: string;
+    avatar_url?: string;
+  } | null;
+
+  if (!account || !account.id) {
+    throw new Error(`Installation ${installationId} has no account metadata`);
+  }
+
+  const login = account.login || account.name || `account-${account.id}`;
+  const accountType = account.type === "User" ? "User" : "Organization";
+  const isSuspended = Boolean(inst.suspended_at);
+
+  const org = await OrganizationModel.findOneAndUpdate(
+    { githubOrgId: account.id },
+    {
+      $set: {
+        name: account.name || login,
+        slug: login.toLowerCase(),
+        githubLogin: login,
+        accountType,
+        avatarUrl: account.avatar_url,
+        status: isSuspended ? "SUSPENDED" : "ACTIVE",
+        lastSyncedAt: new Date(),
+      },
+      $addToSet: { installationIds: inst.id },
+    },
+    { upsert: true, returnDocument: "after" }
+  );
+
+  await linkOrganizationToMatchingUsers(org._id, account.id, login);
+  if (linkingUserId) {
+    await UserModel.updateOne(
+      { _id: linkingUserId },
+      { $addToSet: { organizationIds: org._id } }
+    ).catch(() => {});
+  }
+
+  await GitHubInstallationModel.findOneAndUpdate(
+    { installationId: inst.id },
+    {
+      $set: {
+        organizationId: org._id,
+        accountId: account.id,
+        accountLogin: login,
+        accountType,
+        repositorySelection:
+          inst.repository_selection === "all" ? "all" : "selected",
+        permissions: (inst.permissions as Record<string, string>) || {},
+        events: inst.events || [],
+        status: isSuspended ? "SUSPENDED" : "ACTIVE",
+        suspendedAt: inst.suspended_at ? new Date(inst.suspended_at) : undefined,
+        lastSyncedAt: new Date(),
+        lastSyncError: undefined,
+      },
+    },
+    { upsert: true, returnDocument: "after" }
+  );
+
+  const repositoriesSynced = isSuspended
+    ? 0
+    : await syncInstallationRepositories(inst.id, org._id.toString());
+
+  return {
+    organizationId: org._id.toString(),
+    accountLogin: login,
+    repositoriesSynced,
+  };
+}
+
 export async function syncInstallationRepositories(
   installationId: number,
   organizationId?: string
