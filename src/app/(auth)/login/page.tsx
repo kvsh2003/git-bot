@@ -4,7 +4,7 @@ import * as React from "react";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { signIn } from "next-auth/react";
-import { Lock, ShieldCheck } from "lucide-react";
+import { GitBranch, Lock, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -15,6 +15,7 @@ export default function LoginPage() {
   const [password, setPassword] = React.useState("");
   const [error, setError] = React.useState<string | null>(null);
   const [loading, setLoading] = React.useState(false);
+  const [githubOAuthEnabled, setGithubOAuthEnabled] = React.useState(false);
 
   React.useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -24,6 +25,18 @@ export default function LoginPage() {
         setError("Invalid administrator credentials or inactive account.")
       );
     }
+    let active = true;
+    fetch("/api/auth/providers")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((providers) => {
+        if (active && providers && typeof providers === "object" && "github" in providers) {
+          setGithubOAuthEnabled(true);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
   }, []);
 
   async function handleCredentialsSubmit(e: React.FormEvent) {
@@ -116,6 +129,21 @@ export default function LoginPage() {
                 {loading ? "Signing in..." : "Sign In as Administrator"}
               </Button>
             </form>
+
+            {githubOAuthEnabled && (
+              <div className="mt-4 border-t border-slate-200 pt-4 dark:border-slate-800">
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="w-full"
+                  disabled={loading}
+                  onClick={() => signIn("github", { callbackUrl: "/dashboard" })}
+                >
+                  <GitBranch className="h-4 w-4" />
+                  Continue with GitHub Workspace OAuth
+                </Button>
+              </div>
+            )}
           </CardContent>
         </Card>
 

@@ -8,6 +8,10 @@ import { enqueueJob } from "@/lib/queue/job-queue";
 import { recordAuditLog } from "@/modules/audit/audit.service";
 import { apiSuccess, AppError, getCorrelationId, handleRouteError } from "@/lib/api/response";
 
+export const runtime = "nodejs";
+export const maxDuration = 60;
+export const dynamic = "force-dynamic";
+
 export async function POST(
   req: NextRequest,
   context: { params: Promise<{ id: string }> }

@@ -2,38 +2,36 @@
 
 ## Deployment Models
 
-### 1. Docker Compose (Recommended for VPS / Self-Hosted)
+### 1. Zero-Cost Serverless Deployment (Vercel Hobby + GitHub Actions + MongoDB Atlas M0)
 
-`Dockerfile` defines two production targets from one repository (`web` and `worker`), both running as non-root user `kaishi` (UID 1001).
+Kaishi AI DevOps deploys at **$0/month** for personal/non-commercial workloads using **Vercel Hobby** (Next.js App Router + daily Cron), **GitHub Actions** (central finite batch worker via `repository_dispatch` + hourly recovery), **MongoDB Atlas Free Tier**, **Gemini Free Tier**, and **Gmail SMTP** — with zero Railway, VPS, Docker, Redis, BullMQ, or paid worker hosting.
 
-```bash
-cp .env.example .env
-# Populate production secrets in .env (or inject via Docker secrets / orchestrator)
+See the complete step-by-step guide in [docs/zero-cost-deployment.md](./zero-cost-deployment.md).
 
-docker compose build
-docker compose up -d
-```
+Key highlights:
+- `JOB_PROCESSOR=github-actions` persists jobs in MongoDB and triggers `.github/workflows/automation-worker.yml` on `CENTRAL_WORKER_REPOSITORY` with 15s burst coalescing and hard free-tier daily/monthly limits (`FREE_TIER_MODE=true`).
+- Because GitHub Actions forbids custom secret names starting with `GITHUB_`, store the GitHub App secrets in GitHub Actions as `BOT_APP_ID`, `BOT_APP_SLUG`, `BOT_APP_PRIVATE_KEY` (and optional `BOT_WEBHOOK_SECRET` only where required); the trusted worker workflows map them to `GITHUB_APP_*` while Vercel Environment Variables and local `.env` keep `GITHUB_APP_*` unchanged.
+- Finite worker commands (`npm run worker:once` and `npm run worker:recover`) process up to `MAX_JOBS_PER_RUN` jobs within `MAX_WORKER_RUNTIME_SECONDS` and exit cleanly without building the frontend.
+- Conflict detection uses GitHub REST + GraphQL APIs as primary, plus safe isolated Git simulation inside trusted GitHub Actions runners (never on Vercel serverless functions and never executing customer code/hooks).
+- Preview deployments (`VERCEL_ENV=preview`) automatically block production automation unless `ALLOW_PREVIEW_AUTOMATION=true`.
 
-- MongoDB is bound exclusively to the private `kaishi_internal` Docker network (`expose: 27017`, not published publicly).
-- Configure Nginx, Caddy, or Traefik as an HTTPS reverse proxy in front of `web:3000` with TLS 1.2/1.3 certificates so GitHub can deliver webhooks to `https://your-domain.com/api/webhooks/github`.
+### 2. Commercial / Production SaaS Deployment (Vercel Pro)
 
-### 2. Managed Container Hosting (Cloud Run / ECS / Railway / Fly.io)
+For commercial or high-volume production SaaS use, deploy on **Vercel Pro** (required by Vercel's Terms of Service for commercial apps) with either GitHub Actions workers or optional Vercel Queues (`JOB_PROCESSOR=vercel`). See [docs/vercel-deployment.md](./vercel-deployment.md).
 
-Deploy two services from the same container image:
-- **Web service**: Dockerfile target `web`, port `3000`, health check `/api/health`.
-- **Worker service**: Dockerfile target `worker`, running continuously (`node dist/worker.cjs`) against the same `MONGODB_URI` (MongoDB Atlas recommended).
+### 3. Optional Local Development Mode
 
-### 3. Vercel Frontend/API + Separate Durable Worker
-
-You may deploy the Next.js web/API application to Vercel, **provided you run the durable background worker (`npm run build:worker && npm run worker` or the Docker `worker` target) on a continuously running container host**. Short-lived serverless functions cannot host long-running queue pollers or Git merge simulations.
+For local development without dispatching GitHub Actions, run `npm run worker:once` manually or set `JOB_PROCESSOR=mongo_worker` and run `npm run dev:worker`.
 
 ## Troubleshooting
 
 | Symptom | Resolution |
 | :--- | :--- |
-| `401 Invalid webhook HMAC-SHA256 signature` | Verify `GITHUB_WEBHOOK_SECRET` matches the GitHub App webhook secret exactly and that your reverse proxy does not mutate the raw request body. |
-| Worker status shows `UNHEALTHY` on Dashboard | Ensure `npm run worker` (or Docker `worker` container) is running and connected to the same `MONGODB_URI`. |
+| `401 Invalid webhook HMAC-SHA256 signature` | Verify `GITHUB_WEBHOOK_SECRET` matches the GitHub App webhook secret exactly and that no proxy mutates the raw request body. |
+| Outbox backlog growing on `/jobs` | Confirm Vercel Queues is enabled on the Vercel project, `JOB_PROCESSOR=vercel` is set, and click **Republish Outbox** or trigger `/api/cron/reconcile`. |
+| `401 Unauthorized` on `/api/cron/reconcile` | Set `CRON_SECRET` (16+ random chars) in Vercel Environment Variables; Vercel automatically sends `Authorization: Bearer <CRON_SECRET>`. |
+| Preview deployment ignoring webhooks | Expected safety behavior: `ALLOW_PREVIEW_AUTOMATION=false` prevents preview branches from mutating production GitHub PRs. |
 | Private repo AI reviews show `DISABLED` | Approve the AI Data-Processing Policy on the Organization or Repository page and ensure `AI_REVIEW_ENABLED=true`. |
 | Automatic merge blocked even though CI passed | Verify repository mode is `AUTOMATIC_MERGE`, admin approval checkbox is checked on the policy rule, `AUTO_MERGE_ENABLED=true`, `AUTOMATION_KILL_SWITCH=false`, and human approvals + conflict checks are satisfied. |
-| Developer emails marked `UNAVAILABLE` | Add and verify the developer's email address in **Developers** (`/developers`). |
+| Developer emails marked `UNAVAILABLE` | Add and verify the developer's email address in **Developers** (`/developers`), and configure SMTP or `EMAIL_HTTP_PROVIDER_URL` + `EMAIL_HTTP_PROVIDER_API_KEY`. |
 

@@ -3,6 +3,7 @@ import {
   ActivityLogModel,
   AIReviewModel,
   AIUsageModel,
+  BackgroundJobModel,
   ConflictReportModel,
   DeveloperModel,
   EmailNotificationModel,
@@ -14,6 +15,7 @@ import {
   SecurityFindingModel,
   SystemSettingsModel,
 } from "@/models";
+import { getEnv, getIntegrationReadiness } from "@/config/env";
 import { getQueueHealthSummary } from "@/lib/queue/job-queue";
 import { getInstallationRateLimit, isGitHubAppConfigured } from "@/lib/github/app";
 import { buildTenantQuery } from "@/lib/auth/rbac";
@@ -50,6 +52,7 @@ export async function getDashboardOverview(user: SessionUser, organizationId?: s
     urgentSecurity,
     settings,
     firstActiveInstallation,
+    recentFunctionErrors,
   ] = await Promise.all([
     OrganizationModel.countDocuments({ ...orgQuery, status: "ACTIVE" }),
     RepositoryModel.countDocuments(tenantFilter),
@@ -103,7 +106,18 @@ export async function getDashboardOverview(user: SessionUser, organizationId?: s
       .lean(),
     SystemSettingsModel.findOne({ key: "global" }).lean(),
     GitHubInstallationModel.findOne({ ...tenantFilter, status: "ACTIVE" }).lean(),
+    BackgroundJobModel.find({
+      ...tenantFilter,
+      status: { $in: ["FAILED", "DEAD_LETTER"] },
+    })
+      .sort({ updatedAt: -1 })
+      .limit(5)
+      .select({ type: 1, status: 1, lastError: 1, attempts: 1, updatedAt: 1, queueTopic: 1 })
+      .lean(),
   ]);
+
+  const env = getEnv();
+  const integrationStatus = getIntegrationReadiness();
 
   let githubRateLimit: { limit: number; remaining: number; resetAt: string } | null = null;
   if (firstActiveInstallation && isGitHubAppConfigured()) {
@@ -143,10 +157,23 @@ export async function getDashboardOverview(user: SessionUser, organizationId?: s
     systemStatus: {
       emergencyKillSwitch: settings?.emergencyKillSwitch ?? false,
       globalAutomationEnabled: settings?.globalAutomationEnabled ?? true,
+      jobProcessor: env.JOB_PROCESSOR,
+      queueConnected: true,
+      vercelEnv: env.VERCEL_ENV || "local",
+      lastWebhookProcessedAt: settings?.lastWebhookProcessedAt ?? null,
+      lastReconciliationAt: settings?.lastReconciliationAt ?? null,
+      avgProcessingMs: queueHealth.AVG_DURATION_MS ?? 0,
+      totalRetries: queueHealth.TOTAL_RETRIES ?? 0,
+      unpublishedOutbox: queueHealth.UNPUBLISHED_OUTBOX ?? 0,
       workerHeartbeatAt: settings?.workerHeartbeatAt ?? null,
-      workerAlive: settings?.workerHeartbeatAt
-        ? Date.now() - new Date(settings.workerHeartbeatAt).getTime() < 90_000
-        : false,
+      workerAlive:
+        env.JOB_PROCESSOR === "github-actions" || env.JOB_PROCESSOR === "vercel"
+          ? true
+          : settings?.workerHeartbeatAt
+            ? Date.now() - new Date(settings.workerHeartbeatAt).getTime() < 90_000
+            : false,
+      integrations: integrationStatus,
+      recentFunctionErrors,
     },
     recentActivities,
     urgentIssues: {

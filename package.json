@@ -6,9 +6,9 @@
   "scripts": {
     "dev": "next dev",
     "dev:worker": "tsx watch src/workers/index.ts",
-    "build:worker": "esbuild src/workers/index.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/worker.mjs --packages=external",
-    "worker": "node dist/worker.mjs",
-    "build": "next build && npm run build:worker",
+    "worker:once": "tsx src/workers/github-actions.worker.ts",
+    "worker:recover": "tsx src/workers/github-actions.worker.ts --mode=recover",
+    "build": "next build",
     "start": "next start",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
@@ -32,6 +32,7 @@
     "@radix-ui/react-switch": "^1.4.1",
     "@radix-ui/react-tabs": "^1.2.1",
     "@radix-ui/react-tooltip": "^1.4.1",
+    "@vercel/queue": "^0.11.1",
     "bcryptjs": "^3.0.3",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
@@ -68,6 +69,7 @@
     "vitest": "^5.1.2"
   },
   "overrides": {
-    "nodemailer": "^10.6.2"
+    "nodemailer": "^10.6.2",
+    "zod": "^4.6.7"
   }
 }

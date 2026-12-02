@@ -7,6 +7,12 @@ export interface IBackgroundJob extends Document {
   priority: number;
   idempotencyKey: string;
   lockKey?: string;
+  processor: "github-actions" | "vercel" | "mongo_worker";
+  queueTopic?: string;
+  queueMessageId?: string | null;
+  publishedToQueue: boolean;
+  publishedAt?: Date;
+  publishAttempts: number;
   organizationId?: mongoose.Types.ObjectId;
   repositoryId?: mongoose.Types.ObjectId;
   pullRequestId?: mongoose.Types.ObjectId;
@@ -19,6 +25,7 @@ export interface IBackgroundJob extends Document {
   heartbeatAt?: Date;
   startedAt?: Date;
   completedAt?: Date;
+  durationMs?: number;
   timeoutMs: number;
   result?: Record<string, unknown>;
   lastError?: string;
@@ -39,6 +46,16 @@ const BackgroundJobSchema = new Schema<IBackgroundJob>(
     priority: { type: Number, default: 50 }, // Higher runs sooner
     idempotencyKey: { type: String, required: true, unique: true },
     lockKey: { type: String },
+    processor: {
+      type: String,
+      enum: ["github-actions", "vercel", "mongo_worker"],
+      default: "github-actions",
+    },
+    queueTopic: { type: String },
+    queueMessageId: { type: String, default: null },
+    publishedToQueue: { type: Boolean, default: false },
+    publishedAt: { type: Date },
+    publishAttempts: { type: Number, default: 0 },
     organizationId: { type: Schema.Types.ObjectId, ref: "Organization" },
     repositoryId: { type: Schema.Types.ObjectId, ref: "Repository" },
     pullRequestId: { type: Schema.Types.ObjectId, ref: "PullRequest" },
@@ -51,6 +68,7 @@ const BackgroundJobSchema = new Schema<IBackgroundJob>(
     heartbeatAt: { type: Date },
     startedAt: { type: Date },
     completedAt: { type: Date },
+    durationMs: { type: Number },
     timeoutMs: { type: Number, default: 120_000 },
     result: { type: Schema.Types.Mixed },
     lastError: { type: String },
@@ -67,6 +85,7 @@ const BackgroundJobSchema = new Schema<IBackgroundJob>(
 );
 
 BackgroundJobSchema.index({ status: 1, priority: -1, nextRunAt: 1 });
+BackgroundJobSchema.index({ status: 1, publishedToQueue: 1, nextRunAt: 1 });
 BackgroundJobSchema.index({ status: 1, leaseExpiresAt: 1 });
 BackgroundJobSchema.index({ lockKey: 1, status: 1 });
 BackgroundJobSchema.index({ organizationId: 1, createdAt: -1 });

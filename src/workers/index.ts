@@ -15,45 +15,12 @@ import {
 import { SystemSettingsModel, type IBackgroundJob } from "@/models";
 import { getEnv } from "@/config/env";
 import { logger } from "@/lib/logger";
-import {
-  handlePullRequestAnalysisJob,
-  handleWebhookProcessingJob,
-} from "./pull-request.worker";
-import { handleConflictDetectionJob } from "./conflict.worker";
-import { handleAIReviewJob } from "./ai-review.worker";
-import { handleAutoMergeJob, handlePolicyEvaluationJob } from "./merge.worker";
-import { handleEmailNotificationJob } from "./email.worker";
-import {
-  handlePeriodicReconciliationJob,
-  handleRepositorySyncJob,
-} from "./reconciliation.worker";
+import { dispatchJobByType } from "@/lib/queue/serverless-runner";
 
 const WORKER_ID = `${os.hostname()}-${process.pid}-${crypto.randomBytes(3).toString("hex")}`;
 
 async function dispatchJob(job: IBackgroundJob): Promise<Record<string, unknown>> {
-  switch (job.type) {
-    case "WEBHOOK_PROCESSING":
-      return handleWebhookProcessingJob(job);
-    case "REPOSITORY_SYNC":
-      return handleRepositorySyncJob(job);
-    case "PULL_REQUEST_ANALYSIS":
-    case "CI_STATUS_CHECK":
-      return handlePullRequestAnalysisJob(job);
-    case "CONFLICT_DETECTION":
-      return handleConflictDetectionJob(job);
-    case "AI_CODE_REVIEW":
-      return handleAIReviewJob(job);
-    case "POLICY_EVALUATION":
-      return handlePolicyEvaluationJob(job);
-    case "AUTO_MERGE":
-      return handleAutoMergeJob(job);
-    case "EMAIL_NOTIFICATION":
-      return handleEmailNotificationJob(job);
-    case "PERIODIC_RECONCILIATION":
-      return handlePeriodicReconciliationJob();
-    default:
-      throw new Error(`Unsupported job type: ${String(job.type)}`);
-  }
+  return dispatchJobByType(job);
 }
 
 async function executeJobWithLease(job: IBackgroundJob): Promise<void> {

@@ -39,7 +39,7 @@ export async function analyzePullRequest(input: {
   const octokit = await getInstallationOctokit(repo.installationId || input.installationId);
   const [owner, repoName] = repo.fullName.split("/");
 
-  const [prRes, filesRes, reviewsRes, checkRunsRes, statusRes] = await Promise.all([
+  const [prRes, filesRes, reviewsRes] = await Promise.all([
     octokit.pulls.get({ owner, repo: repoName, pull_number: input.prNumber }),
     octokit.pulls.listFiles({
       owner,
@@ -53,10 +53,6 @@ export async function analyzePullRequest(input: {
       pull_number: input.prNumber,
       per_page: 100,
     }),
-    octokit.checks
-      .listForRef({ owner, repo: repoName, ref: "HEAD", per_page: 100 })
-      .catch(() => null),
-    null,
   ]);
 
   const ghPr = prRes.data;
@@ -67,10 +63,10 @@ export async function analyzePullRequest(input: {
   const [headCheckRuns, headCombinedStatus] = await Promise.all([
     octokit.checks
       .listForRef({ owner, repo: repoName, ref: headSha, per_page: 100 })
-      .catch(() => checkRunsRes),
+      .catch(() => null),
     octokit.repos
       .getCombinedStatusForRef({ owner, repo: repoName, ref: headSha })
-      .catch(() => statusRes),
+      .catch(() => null),
   ]);
 
   const checks: IPRCheckSummary[] = [];

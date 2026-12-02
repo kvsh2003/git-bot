@@ -12,6 +12,7 @@ import {
   type IConflictReport,
   type IConflictingFileDetail,
 } from "@/models";
+import { getEnv, isRunningOnVercel } from "@/config/env";
 import { enqueueJob } from "@/lib/queue/job-queue";
 import { recordActivityLog } from "@/modules/audit/audit.service";
 import type { ConflictState } from "@/constants";
@@ -45,6 +46,21 @@ export function evaluateGitHubMergeability(input: {
   const attempt = input.attemptNumber ?? 1;
   const stateLower = (input.mergeableState || "unknown").toLowerCase();
 
+  if (input.draft || stateLower === "draft") {
+    return {
+      state: input.mergeable === false || stateLower === "dirty" ? "CONFLICT_DETECTED" : "NO_CONFLICT",
+      shouldRetry: false,
+      diagnostics:
+        input.mergeable === false || stateLower === "dirty"
+          ? `Draft Pull Request has deterministic merge conflicts between '${input.sourceBranch}' and '${input.destinationBranch}'.`
+          : `Pull Request is currently marked as Draft (mergeable_state=${stateLower}). Automatic merge is blocked until marked ready for review.`,
+      suggestedResolution:
+        input.mergeable === false || stateLower === "dirty"
+          ? `Resolve merge conflicts between '${input.sourceBranch}' and '${input.destinationBranch}' and mark PR ready for review.`
+          : "Mark the Pull Request as ready for review when implementation is complete.",
+    };
+  }
+
   if (input.mergeable === null || stateLower === "unknown") {
     if (attempt < MAX_MERGEABILITY_RETRIES) {
       return {
@@ -65,7 +81,7 @@ export function evaluateGitHubMergeability(input: {
     };
   }
 
-  if (input.mergeable === false || stateLower === "dirty") {
+  if (input.mergeable === false || stateLower === "dirty" || stateLower === "conflicting") {
     return {
       state: "CONFLICT_DETECTED",
       shouldRetry: false,
@@ -83,10 +99,28 @@ export function evaluateGitHubMergeability(input: {
     };
   }
 
+  if (stateLower === "unstable") {
+    return {
+      state: "NO_CONFLICT",
+      shouldRetry: false,
+      diagnostics: `No merge conflict detected, but required or non-required status checks are failing or pending (mergeable_state=unstable).`,
+      suggestedResolution: "Inspect and fix failing GitHub Actions / CI checks before merging.",
+    };
+  }
+
+  if (stateLower === "blocked") {
+    return {
+      state: "NO_CONFLICT",
+      shouldRetry: false,
+      diagnostics: `No merge conflict detected, but merge is currently blocked by branch protection, rulesets, or missing required approvals (mergeable_state=blocked).`,
+      suggestedResolution: "Obtain required reviewer approvals and satisfy all branch protection rules.",
+    };
+  }
+
   return {
     state: "NO_CONFLICT",
     shouldRetry: false,
-    diagnostics: `Clean mergeability confirmed by GitHub (mergeable=true, mergeable_state=${stateLower}${input.draft ? ", draft=true" : ""}).`,
+    diagnostics: `Clean mergeability confirmed by GitHub (mergeable=true, mergeable_state=${stateLower}).`,
     suggestedResolution: "No merge conflict resolution required.",
   };
 }
@@ -289,6 +323,70 @@ export async function simulateMergeInIsolatedWorkspace(input: {
   }
 }
 
+/**
+ * Determines whether local `git` CLI simulation is permitted in the current runtime.
+ * - Never depends on a `git` executable inside Vercel serverless functions.
+ * - Permitted inside isolated GitHub Actions runner workspaces (or non-Vercel worker hosts).
+ */
+export function isLocalGitSimulationAllowed(explicitOverride?: boolean): boolean {
+  if (isRunningOnVercel()) return false;
+  if (explicitOverride !== undefined) return explicitOverride;
+  if (process.env.GITHUB_ACTIONS === "true") return true;
+  return getEnv().JOB_PROCESSOR !== "vercel";
+}
+
+async function fetchGraphQLMergeability(
+  octokit: Awaited<ReturnType<typeof getInstallationOctokit>>,
+  owner: string,
+  repoName: string,
+  prNumber: number
+): Promise<{
+  mergeable: boolean | null;
+  mergeStateStatus: string;
+} | null> {
+  if (typeof (octokit as { graphql?: unknown }).graphql !== "function") {
+    return null;
+  }
+  try {
+    const res = await (
+      octokit as unknown as {
+        graphql: <T>(query: string, vars: Record<string, unknown>) => Promise<T>;
+      }
+    ).graphql<{
+      repository?: {
+        pullRequest?: {
+          mergeable?: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
+          mergeStateStatus?: string;
+        };
+      };
+    }>(
+      `query ($owner: String!, $repo: String!, $number: Int!) {
+        repository(owner: $owner, name: $repo) {
+          pullRequest(number: $number) {
+            mergeable
+            mergeStateStatus
+          }
+        }
+      }`,
+      { owner, repo: repoName, number: prNumber }
+    );
+    const gqlPr = res?.repository?.pullRequest;
+    if (!gqlPr) return null;
+    const mergeable =
+      gqlPr.mergeable === "MERGEABLE"
+        ? true
+        : gqlPr.mergeable === "CONFLICTING"
+          ? false
+          : null;
+    return {
+      mergeable,
+      mergeStateStatus: (gqlPr.mergeStateStatus || "UNKNOWN").toLowerCase(),
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function runConflictDetectionForPR(input: {
   pullRequestId: string;
   attemptNumber?: number;
@@ -304,17 +402,29 @@ export async function runConflictDetectionForPR(input: {
   const octokit = await getInstallationOctokit(repo.installationId);
   const [owner, repoName] = repo.fullName.split("/");
 
-  // Fetch fresh PR mergeability directly from GitHub
-  const { data: ghPr } = await octokit.pulls.get({
-    owner,
-    repo: repoName,
-    pull_number: pr.prNumber,
-  });
+  // Fetch fresh PR mergeability directly from GitHub REST + GraphQL APIs
+  const [{ data: ghPr }, gqlState] = await Promise.all([
+    octokit.pulls.get({
+      owner,
+      repo: repoName,
+      pull_number: pr.prNumber,
+    }),
+    fetchGraphQLMergeability(octokit, owner, repoName, pr.prNumber),
+  ]);
+
+  const resolvedMergeable =
+    ghPr.mergeable !== null && ghPr.mergeable !== undefined
+      ? ghPr.mergeable
+      : (gqlState?.mergeable ?? null);
+  const resolvedMergeableState =
+    ghPr.mergeable_state && ghPr.mergeable_state.toLowerCase() !== "unknown"
+      ? ghPr.mergeable_state
+      : gqlState?.mergeStateStatus || ghPr.mergeable_state || "unknown";
 
   const attemptNumber = input.attemptNumber ?? 1;
   const decision = evaluateGitHubMergeability({
-    mergeable: ghPr.mergeable ?? null,
-    mergeableState: ghPr.mergeable_state || "unknown",
+    mergeable: resolvedMergeable,
+    mergeableState: resolvedMergeableState,
     draft: Boolean(ghPr.draft),
     sourceBranch: ghPr.head.ref,
     destinationBranch: ghPr.base.ref,
@@ -334,7 +444,9 @@ export async function runConflictDetectionForPR(input: {
   let conflictingFiles: IConflictingFileDetail[] = [];
   let diagnostics = decision.diagnostics;
 
-  if (finalState === "CONFLICT_DETECTED" && (input.enableDeepSimulation ?? true)) {
+  const allowGitSimulation = isLocalGitSimulationAllowed(input.enableDeepSimulation);
+
+  if (finalState === "CONFLICT_DETECTED" && allowGitSimulation) {
     try {
       const token = await getInstallationAccessToken(repo.installationId);
       const cloneUrlWithToken = `https://x-access-token:${token}@github.com/${owner}/${repoName}.git`;
@@ -353,7 +465,14 @@ export async function runConflictDetectionForPR(input: {
     } catch {
       // Keep GitHub-based conflict state without inventing files
     }
+  } else if (finalState === "CONFLICT_DETECTED" && !allowGitSimulation) {
+    diagnostics = `${decision.diagnostics} Serverless API-only conflict detection active (no local git binary required; exact conflicting filenames are not fabricated).`;
   }
+
+  await ConflictReportModel.updateMany(
+    { pullRequestId: pr._id, isStale: false },
+    { $set: { isStale: true } }
+  );
 
   const report = await ConflictReportModel.create({
     organizationId: repo.organizationId,
@@ -365,8 +484,8 @@ export async function runConflictDetectionForPR(input: {
     sourceBranch: ghPr.head.ref,
     destinationBranch: ghPr.base.ref,
     state: finalState,
-    githubMergeable: ghPr.mergeable ?? null,
-    githubMergeableState: ghPr.mergeable_state || "unknown",
+    githubMergeable: resolvedMergeable,
+    githubMergeableState: resolvedMergeableState,
     deepAnalysisAttempted: deepAttempted,
     deepAnalysisSucceeded: deepSucceeded,
     conflictingFiles,
@@ -383,8 +502,8 @@ export async function runConflictDetectionForPR(input: {
       $set: {
         headSha: ghPr.head.sha,
         baseSha: ghPr.base.sha,
-        mergeable: ghPr.mergeable ?? null,
-        mergeableState: ghPr.mergeable_state || "unknown",
+        mergeable: resolvedMergeable,
+        mergeableState: resolvedMergeableState,
         conflictState: finalState,
         latestConflictReportId: report._id,
       },

@@ -5,6 +5,7 @@ import { checkRateLimit } from "@/lib/security/rate-limit";
 import { AppError } from "@/lib/api/response";
 
 export const runtime = "nodejs";
+export const maxDuration = 30;
 export const dynamic = "force-dynamic";
 
 export async function POST(req: NextRequest) {

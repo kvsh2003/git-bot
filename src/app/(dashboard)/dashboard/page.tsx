@@ -26,6 +26,7 @@ import {
   SimpleBarChart,
   WeeklyMergeRateChart,
 } from "@/components/charts/analytics-charts";
+import { FreeTierUsagePanel } from "@/components/dashboard/free-tier-usage-panel";
 import { formatRelativeTime } from "@/utils/format";
 
 interface DashboardPayload {
@@ -52,6 +53,14 @@ interface DashboardPayload {
     systemStatus: {
       emergencyKillSwitch: boolean;
       globalAutomationEnabled: boolean;
+      jobProcessor?: "github-actions" | "vercel" | "mongo_worker";
+      queueConnected?: boolean;
+      vercelEnv?: string;
+      lastWebhookProcessedAt?: string | null;
+      lastReconciliationAt?: string | null;
+      avgProcessingMs?: number;
+      totalRetries?: number;
+      unpublishedOutbox?: number;
       workerHeartbeatAt: string | null;
       workerAlive: boolean;
     };
@@ -161,7 +170,7 @@ export default function DashboardPage() {
             Operations Dashboard
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Live database metrics across connected GitHub App installations, PR pipelines, and background workers.
+            Live database metrics across connected GitHub App installations, PR pipelines, and zero-cost serverless workers.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -205,39 +214,68 @@ export default function DashboardPage() {
         })}
       </div>
 
-      {/* Live System Status Bar */}
+      {/* Live Serverless & System Status Bar */}
       <div className="grid grid-cols-1 gap-3.5 md:grid-cols-4">
-        <Card>
-          <CardContent className="flex items-center justify-between p-4">
-            <div>
-              <div className="text-xs text-slate-500">Background Worker</div>
-              <div className="mt-1 flex items-center gap-2 text-xs font-medium">
-                <StatusBadge status={systemStatus.workerAlive ? "HEALTHY" : "UNHEALTHY"} />
-                <span className="text-slate-500">
-                  {systemStatus.workerHeartbeatAt
-                    ? formatRelativeTime(systemStatus.workerHeartbeatAt)
-                    : "No heartbeat"}
-                </span>
+        <Link href="/jobs">
+          <Card className="transition-colors hover:border-slate-300 dark:hover:border-slate-700">
+            <CardContent className="flex items-center justify-between p-4">
+              <div>
+                <div className="text-xs text-slate-500">
+                  {systemStatus.jobProcessor === "github-actions"
+                    ? "GitHub Actions Worker"
+                    : systemStatus.jobProcessor === "vercel"
+                      ? "Serverless Queues (Vercel)"
+                      : "Background Worker"}
+                </div>
+                <div className="mt-1 flex items-center gap-2 text-xs font-medium">
+                  <StatusBadge
+                    status={
+                      systemStatus.jobProcessor === "github-actions" ||
+                      systemStatus.jobProcessor === "vercel"
+                        ? systemStatus.queueConnected
+                          ? "HEALTHY"
+                          : "UNHEALTHY"
+                        : systemStatus.workerAlive
+                          ? "HEALTHY"
+                          : "UNHEALTHY"
+                    }
+                  />
+                  <span className="text-slate-500">
+                    {systemStatus.lastWebhookProcessedAt
+                      ? `Webhook ${formatRelativeTime(systemStatus.lastWebhookProcessedAt)}`
+                      : systemStatus.lastReconciliationAt
+                        ? `Cron ${formatRelativeTime(systemStatus.lastReconciliationAt)}`
+                        : "Event-driven"}
+                  </span>
+                </div>
               </div>
-            </div>
-            <Cpu className="h-4 w-4 text-slate-400" />
-          </CardContent>
-        </Card>
+              <Cpu className="h-4 w-4 text-slate-400" />
+            </CardContent>
+          </Card>
+        </Link>
 
-        <Card>
-          <CardContent className="flex items-center justify-between p-4">
-            <div>
-              <div className="text-xs text-slate-500">Queue (Pending / Running / DLQ)</div>
-              <div className="mt-1 font-mono text-sm font-semibold">
-                {queueHealth.PENDING ?? 0} / {queueHealth.RUNNING ?? 0} /{" "}
-                <span className={queueHealth.DEAD_LETTER ? "text-red-600" : ""}>
-                  {queueHealth.DEAD_LETTER ?? 0}
-                </span>
+        <Link href="/jobs">
+          <Card className="transition-colors hover:border-slate-300 dark:hover:border-slate-700">
+            <CardContent className="flex items-center justify-between p-4">
+              <div>
+                <div className="text-xs text-slate-500">Queue (Pending / Active / DLQ)</div>
+                <div className="mt-1 font-mono text-sm font-semibold">
+                  {queueHealth.PENDING ?? 0} / {queueHealth.RUNNING ?? 0} /{" "}
+                  <span className={queueHealth.DEAD_LETTER ? "text-red-600" : ""}>
+                    {queueHealth.DEAD_LETTER ?? 0}
+                  </span>
+                  {typeof systemStatus.avgProcessingMs === "number" &&
+                    systemStatus.avgProcessingMs > 0 && (
+                      <span className="ml-2 text-[11px] font-normal text-slate-500">
+                        ~{systemStatus.avgProcessingMs}ms
+                      </span>
+                    )}
+                </div>
               </div>
-            </div>
-            <Activity className="h-4 w-4 text-slate-400" />
-          </CardContent>
-        </Card>
+              <Activity className="h-4 w-4 text-slate-400" />
+            </CardContent>
+          </Card>
+        </Link>
 
         <Card>
           <CardContent className="flex items-center justify-between p-4">
@@ -265,6 +303,9 @@ export default function DashboardPage() {
           </CardContent>
         </Card>
       </div>
+
+      {/* Free Tier Usage & Guardrails */}
+      <FreeTierUsagePanel />
 
       {/* Charts */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">

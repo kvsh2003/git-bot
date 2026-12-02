@@ -1,5 +1,11 @@
 import { connectDatabase } from "@/lib/database/connection";
-import { WebhookEventModel, RepositoryModel, PullRequestModel } from "@/models";
+import {
+  OrganizationModel,
+  PullRequestModel,
+  RepositoryModel,
+  SystemSettingsModel,
+  WebhookEventModel,
+} from "@/models";
 import { enqueueJob } from "@/lib/queue/job-queue";
 import {
   MAX_WEBHOOK_BODY_BYTES,
@@ -8,7 +14,7 @@ import {
   verifyGitHubWebhookSignature,
 } from "@/lib/security/webhook";
 import { CHECK_RUN_NAME } from "@/constants";
-import { getEnv } from "@/config/env";
+import { getEnv, isPreviewDeploymentBlocked } from "@/config/env";
 import { resolveGitHubAppRuntimeConfig } from "@/lib/github/app";
 import { AppError } from "@/lib/errors";
 import { recordAuditLog } from "@/modules/audit/audit.service";
@@ -119,6 +125,29 @@ export async function ingestGitHubWebhook(input: {
   const repoObj = parsedPayload.repository as { id?: number; full_name?: string } | undefined;
   const action = typeof parsedPayload.action === "string" ? parsedPayload.action : undefined;
 
+  // Identify workspace/organization from verified installation or repository record
+  let organizationId = undefined;
+  if (repoObj?.id && typeof RepositoryModel?.findOne === "function") {
+    const matchedRepo = await RepositoryModel.findOne(
+      { githubRepoId: repoObj.id, authorized: true },
+      { organizationId: 1 }
+    ).lean();
+    if (matchedRepo) {
+      organizationId = matchedRepo.organizationId;
+    }
+  }
+  if (!organizationId && installationId && typeof OrganizationModel?.findOne === "function") {
+    const matchedOrg = await OrganizationModel.findOne(
+      { installationId, status: "ACTIVE" },
+      { _id: 1 }
+    ).lean();
+    if (matchedOrg) {
+      organizationId = matchedOrg._id;
+    }
+  }
+
+  const previewBlocked = isPreviewDeploymentBlocked();
+
   // Durable event storage with unique deliveryId index (idempotent duplicate prevention)
   try {
     await WebhookEventModel.create({
@@ -126,12 +155,23 @@ export async function ingestGitHubWebhook(input: {
       eventType: input.eventType,
       action,
       installationId,
+      organizationId,
       githubRepoId: repoObj?.id,
       repositoryFullName: repoObj?.full_name,
       signatureVerified: true,
       payload: sanitized,
-      status: input.eventType === "ping" ? "PROCESSED" : "QUEUED",
-      processedAt: input.eventType === "ping" ? new Date() : undefined,
+      status:
+        input.eventType === "ping"
+          ? "PROCESSED"
+          : previewBlocked
+            ? "IGNORED"
+            : "QUEUED",
+      publishedToQueue: false,
+      processedAt:
+        input.eventType === "ping" || previewBlocked ? new Date() : undefined,
+      lastError: previewBlocked
+        ? "Ignored in Vercel Preview deployment (ALLOW_PREVIEW_AUTOMATION=false)"
+        : undefined,
     });
   } catch (err: unknown) {
     const mongoErr = err as { code?: number };
@@ -156,11 +196,24 @@ export async function ingestGitHubWebhook(input: {
     };
   }
 
-  // Enqueue durable background job (acknowledge webhook ONLY after durable storage succeeds)
-  await enqueueJob({
+  if (previewBlocked) {
+    return {
+      deliveryId: input.deliveryId,
+      eventType: input.eventType,
+      duplicate: false,
+      queued: false,
+      ignored: true,
+      reason: "Production automation is disabled in Vercel Preview deployments",
+    };
+  }
+
+  // Transactional outbox: persist BackgroundJob + publish to Vercel Queue.
+  // If queue publication temporarily fails, publishedToQueue stays false and /api/cron/reconcile recovers it.
+  const enqueued = await enqueueJob({
     type: "WEBHOOK_PROCESSING",
     idempotencyKey: `webhook:${input.deliveryId}`,
     priority: input.eventType === "pull_request" ? 80 : 60,
+    organizationId,
     payload: {
       deliveryId: input.deliveryId,
       eventType: input.eventType,
@@ -171,8 +224,22 @@ export async function ingestGitHubWebhook(input: {
     correlationId: input.correlationId,
   });
 
+  if (enqueued.publishedToQueue) {
+    await WebhookEventModel.updateOne(
+      { deliveryId: input.deliveryId },
+      {
+        $set: {
+          publishedToQueue: true,
+          publishedAt: new Date(),
+          queueMessageId: enqueued.queueMessageId,
+        },
+      }
+    );
+  }
+
   await recordAuditLog({
     actorType: "WEBHOOK",
+    organizationId,
     action: `WEBHOOK_RECEIVED:${input.eventType}`,
     resourceType: "WebhookEvent",
     resourceId: input.deliveryId,
@@ -325,9 +392,17 @@ export async function dispatchWebhookEvent(deliveryId: string): Promise<void> {
     }
   }
 
-  await WebhookEventModel.updateOne(
-    { _id: event._id },
-    { $set: { status: "PROCESSED", processedAt: new Date() } }
-  );
+  const now = new Date();
+  await Promise.all([
+    WebhookEventModel.updateOne(
+      { _id: event._id },
+      { $set: { status: "PROCESSED", processedAt: now } }
+    ),
+    SystemSettingsModel.findOneAndUpdate(
+      { key: "global" },
+      { $set: { lastWebhookProcessedAt: now } },
+      { upsert: true }
+    ),
+  ]);
 }
 

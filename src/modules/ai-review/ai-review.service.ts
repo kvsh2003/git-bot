@@ -8,6 +8,7 @@ import {
   type GeminiGenerateResult,
 } from "@/lib/gemini/client";
 import { isSensitiveOrExcludedFile, redactSecrets } from "@/lib/security/redaction";
+import { decryptSecret } from "@/lib/security/encryption";
 import { aiReviewResponseSchema } from "@/lib/validation/schemas";
 import {
   AIReviewModel,
@@ -185,11 +186,24 @@ export async function runAIReviewPipeline(input: {
 
   const [repo, org, settings] = await Promise.all([
     RepositoryModel.findById(pr.repositoryId),
-    OrganizationModel.findById(pr.organizationId),
+    OrganizationModel.findById(pr.organizationId).select("+geminiApiKeyEncrypted"),
     SystemSettingsModel.findOne({ key: "global" }),
   ]);
 
   if (!repo || !repo.authorized || !org) return null;
+
+  // Support optional user/workspace BYOK Gemini API key (decrypted server-side only)
+  let workspaceGeminiApiKey: string | undefined;
+  if (org.geminiApiKeyEncrypted) {
+    try {
+      workspaceGeminiApiKey = decryptSecret(org.geminiApiKeyEncrypted).trim() || undefined;
+    } catch {
+      logger.warn(
+        { organizationId: org._id.toString() },
+        "Failed to decrypt workspace BYOK Gemini API key; falling back to platform key"
+      );
+    }
+  }
 
   // Fetch PR diff files from GitHub
   const octokit = await getInstallationOctokit(repo.installationId);
@@ -237,9 +251,10 @@ export async function runAIReviewPipeline(input: {
     }
   );
 
-  // Check if Gemini AI review is globally enabled & configured
+  // Check if Gemini AI review is globally enabled & configured (platform key or workspace BYOK)
   const aiEnabledGlobally = settings?.aiReviewGlobalEnabled ?? env.AI_REVIEW_ENABLED;
-  if (!aiEnabledGlobally || (!input.geminiInvoker && !isGeminiConfigured())) {
+  const hasGeminiKey = Boolean(workspaceGeminiApiKey) || isGeminiConfigured();
+  if (!aiEnabledGlobally || (!input.geminiInvoker && !hasGeminiKey)) {
     await PullRequestModel.updateOne(
       { _id: pr._id },
       { $set: { aiReviewStatus: "DISABLED" } }
@@ -291,16 +306,70 @@ export async function runAIReviewPipeline(input: {
     }
   }
 
-  // Enforce daily token budget
+  // Enforce global AND workspace daily token & request limits (Free-Tier optimization)
   const todayBucket = new Date().toISOString().slice(0, 10);
-  const dailyLimit = settings?.aiDailyTokenLimit ?? env.GEMINI_DAILY_TOKEN_LIMIT;
-  const usageAgg = await AIUsageModel.aggregate<{ total: number }>([
-    { $match: { dateBucket: todayBucket } },
-    { $group: { _id: null, total: { $sum: "$totalTokens" } } },
+  const globalDailyTokenLimit = settings?.aiDailyTokenLimit ?? env.GEMINI_DAILY_TOKEN_LIMIT;
+  const globalDailyRequestLimit =
+    settings?.freeTierLimits?.maxDailyGeminiRequests ?? env.MAX_DAILY_GEMINI_REQUESTS;
+  const workspaceDailyTokenLimit = org.geminiDailyTokenLimit;
+  const workspaceDailyRequestLimit = org.geminiDailyRequestLimit;
+
+  const [globalAgg, workspaceAgg] = await Promise.all([
+    AIUsageModel.aggregate<{ totalTokens: number; requests: number }>([
+      { $match: { dateBucket: todayBucket, outcome: { $ne: "CACHED" } } },
+      {
+        $group: {
+          _id: null,
+          totalTokens: { $sum: "$totalTokens" },
+          requests: { $sum: 1 },
+        },
+      },
+    ]),
+    AIUsageModel.aggregate<{ totalTokens: number; requests: number }>([
+      {
+        $match: {
+          dateBucket: todayBucket,
+          organizationId: repo.organizationId,
+          outcome: { $ne: "CACHED" },
+        },
+      },
+      {
+        $group: {
+          _id: null,
+          totalTokens: { $sum: "$totalTokens" },
+          requests: { $sum: 1 },
+        },
+      },
+    ]),
   ]);
-  const usedToday = usageAgg[0]?.total ?? 0;
-  if (usedToday >= dailyLimit) {
-    logger.warn({ usedToday, dailyLimit }, "Daily Gemini token limit reached; skipping AI review");
+
+  const globalTokensToday = globalAgg[0]?.totalTokens ?? 0;
+  const globalRequestsToday = globalAgg[0]?.requests ?? 0;
+  const wsTokensToday = workspaceAgg[0]?.totalTokens ?? 0;
+  const wsRequestsToday = workspaceAgg[0]?.requests ?? 0;
+
+  // BYOK workspaces bypass platform global cap only when using their own key
+  const usingPlatformKey = !workspaceGeminiApiKey;
+  const globalQuotaHit =
+    usingPlatformKey &&
+    (globalTokensToday >= globalDailyTokenLimit ||
+      globalRequestsToday >= globalDailyRequestLimit);
+  const workspaceQuotaHit =
+    (workspaceDailyTokenLimit !== undefined && wsTokensToday >= workspaceDailyTokenLimit) ||
+    (workspaceDailyRequestLimit !== undefined && wsRequestsToday >= workspaceDailyRequestLimit);
+
+  if (globalQuotaHit || workspaceQuotaHit) {
+    logger.warn(
+      {
+        globalTokensToday,
+        globalDailyTokenLimit,
+        globalRequestsToday,
+        globalDailyRequestLimit,
+        wsTokensToday,
+        wsRequestsToday,
+      },
+      "Daily Gemini free-tier token or request limit reached; skipping AI review while deterministic checks continue"
+    );
     await PullRequestModel.updateOne(
       { _id: pr._id },
       { $set: { aiReviewStatus: "FAILED" } }
@@ -308,8 +377,9 @@ export async function runAIReviewPipeline(input: {
     return null;
   }
 
-  // Prepare sanitized diff context
-  const maxChars = Math.min(80_000, (env.GEMINI_MAX_INPUT_TOKENS || 20_000) * 3);
+  // Prepare compact, sanitized diff context (smaller budget in FREE_TIER_MODE)
+  const freeTierCap = env.FREE_TIER_MODE ? 36_000 : 80_000;
+  const maxChars = Math.min(freeTierCap, (env.GEMINI_MAX_INPUT_TOKENS || 20_000) * 3);
   const prepared = prepareSanitizedDiffContext(
     ghFiles.map((f) => ({
       filename: f.filename,
@@ -371,6 +441,7 @@ ${prepared.diffPayload}
       systemInstruction: SYSTEM_INSTRUCTION,
       userPrompt,
       timeoutMs: 45_000,
+      apiKeyOverride: workspaceGeminiApiKey,
     });
 
     const { parsed, discardedCount } = validateAndFilterAIResponse(

@@ -1,0 +1,29 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "src/app/api/webhooks/github/route.ts": {
+      "maxDuration": 30
+    },
+    "src/app/api/cron/reconcile/route.ts": {
+      "maxDuration": 60
+    },
+    "src/app/api/pull-requests/[id]/merge/route.ts": {
+      "maxDuration": 60
+    },
+    "src/app/api/pull-requests/[id]/recheck/route.ts": {
+      "maxDuration": 60
+    },
+    "src/app/api/repositories/[id]/sync/route.ts": {
+      "maxDuration": 60
+    },
+    "src/app/api/integrations/verify-all/route.ts": {
+      "maxDuration": 60
+    }
+  },
+  "crons": [
+    {
+      "path": "/api/cron/reconcile",
+      "schedule": "0 3 * * *"
+    }
+  ]
+}

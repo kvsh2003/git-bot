@@ -1,0 +1,89 @@
+name: Kaishi Automation Worker
+
+on:
+  repository_dispatch:
+    types: [kaishi-process-jobs]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Worker execution mode"
+        required: false
+        default: "once"
+        type: choice
+        options:
+          - once
+          - recover
+      max_jobs:
+        description: "Maximum jobs to process in this run"
+        required: false
+        default: "10"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kaishi-automation-worker
+  cancel-in-progress: false
+
+jobs:
+  process-jobs:
+    name: Process Pending MongoDB Jobs
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      # Always execute ONLY trusted code from this central repository's default branch.
+      # Never check out or execute untrusted customer PR code with platform secrets.
+      - name: Checkout trusted central worker code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24 with npm cache
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Install dependencies (no frontend build)
+        run: npm ci
+
+      - name: Run bounded finite worker batch
+        env:
+          NODE_ENV: production
+          JOB_PROCESSOR: github-actions
+          FREE_TIER_MODE: "true"
+          APP_URL: ${{ secrets.APP_URL }}
+          AUTH_URL: ${{ secrets.APP_URL }}
+          MONGODB_URI: ${{ secrets.MONGODB_URI }}
+          ENCRYPTION_MASTER_KEY: ${{ secrets.ENCRYPTION_MASTER_KEY }}
+          # GitHub Actions forbids custom secret names starting with GITHUB_.
+          # Map trusted BOT_* repository secrets to the app's existing GITHUB_* env vars.
+          # BOT_WEBHOOK_SECRET is omitted here because webhook HMAC verification runs on Vercel.
+          GITHUB_APP_ID: ${{ secrets.BOT_APP_ID }}
+          GITHUB_APP_SLUG: ${{ secrets.BOT_APP_SLUG }}
+          GITHUB_APP_PRIVATE_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-2.5-flash' }}
+          GEMINI_FALLBACK_MODEL: ${{ vars.GEMINI_FALLBACK_MODEL || 'gemini-2.5-pro' }}
+          GEMINI_DAILY_TOKEN_LIMIT: ${{ vars.GEMINI_DAILY_TOKEN_LIMIT || '100000' }}
+          MAX_DAILY_GEMINI_REQUESTS: ${{ vars.MAX_DAILY_GEMINI_REQUESTS || '200' }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ vars.SMTP_PORT || '465' }}
+          SMTP_SECURE: ${{ vars.SMTP_SECURE || 'true' }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          EMAIL_FROM: ${{ vars.EMAIL_FROM || 'Kaishi AI DevOps <noreply@example.com>' }}
+          MAX_DAILY_EMAILS: ${{ vars.MAX_DAILY_EMAILS || '100' }}
+          AI_REVIEW_ENABLED: ${{ vars.AI_REVIEW_ENABLED || 'true' }}
+          EMAIL_NOTIFICATIONS_ENABLED: ${{ vars.EMAIL_NOTIFICATIONS_ENABLED || 'true' }}
+          AUTO_MERGE_ENABLED: ${{ vars.AUTO_MERGE_ENABLED || 'false' }}
+          AUTOMATION_KILL_SWITCH: ${{ vars.AUTOMATION_KILL_SWITCH || 'false' }}
+          MAX_JOBS_PER_RUN: ${{ inputs.max_jobs || vars.MAX_JOBS_PER_RUN || '10' }}
+          MAX_WORKER_RUNTIME_SECONDS: ${{ vars.MAX_WORKER_RUNTIME_SECONDS || '180' }}
+          WORKER_MODE: ${{ inputs.mode || 'once' }}
+        run: |
+          if [ "$WORKER_MODE" = "recover" ]; then
+            npm run worker:recover
+          else
+            npm run worker:once
+          fi
+

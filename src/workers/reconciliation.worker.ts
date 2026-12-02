@@ -3,7 +3,7 @@ import {
   syncAllInstallations,
   syncInstallationRepositories,
 } from "@/modules/github/sync.service";
-import { isGitHubAppConfigured } from "@/lib/github/app";
+import { runReconciliationCycle } from "@/modules/reconciliation/reconcile.service";
 
 export async function handleRepositorySyncJob(
   job: IBackgroundJob
@@ -24,9 +24,6 @@ export async function handleRepositorySyncJob(
 }
 
 export async function handlePeriodicReconciliationJob(): Promise<Record<string, unknown>> {
-  if (!isGitHubAppConfigured()) {
-    return { skipped: true, reason: "GitHub App not configured" };
-  }
-  const summary = await syncAllInstallations();
-  return { ...summary };
+  const summary = await runReconciliationCycle();
+  return summary as unknown as Record<string, unknown>;
 }

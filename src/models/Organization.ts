@@ -13,6 +13,9 @@ export interface IOrganization extends Document {
   aiDataProcessingApproved: boolean;
   aiDataProcessingApprovedBy?: mongoose.Types.ObjectId;
   aiDataProcessingApprovedAt?: Date;
+  geminiApiKeyEncrypted?: string;
+  geminiDailyRequestLimit?: number;
+  geminiDailyTokenLimit?: number;
   status: "ACTIVE" | "SUSPENDED" | "DISCONNECTED";
   lastSyncedAt?: Date;
   createdAt: Date;
@@ -36,6 +39,9 @@ const OrganizationSchema = new Schema<IOrganization>(
     aiDataProcessingApproved: { type: Boolean, default: false },
     aiDataProcessingApprovedBy: { type: Schema.Types.ObjectId, ref: "User" },
     aiDataProcessingApprovedAt: { type: Date },
+    geminiApiKeyEncrypted: { type: String, select: false },
+    geminiDailyRequestLimit: { type: Number },
+    geminiDailyTokenLimit: { type: Number },
     status: {
       type: String,
       enum: ["ACTIVE", "SUSPENDED", "DISCONNECTED"],

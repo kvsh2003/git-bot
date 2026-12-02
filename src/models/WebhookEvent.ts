@@ -5,11 +5,15 @@ export interface IWebhookEvent extends Document {
   eventType: string;
   action?: string;
   installationId?: number;
+  organizationId?: mongoose.Types.ObjectId;
   repositoryFullName?: string;
   githubRepoId?: number;
   signatureVerified: boolean;
   payload: Record<string, unknown>;
   status: "RECEIVED" | "QUEUED" | "PROCESSED" | "FAILED" | "IGNORED";
+  publishedToQueue: boolean;
+  publishedAt?: Date;
+  queueMessageId?: string | null;
   retryCount: number;
   lastError?: string;
   processedAt?: Date;
@@ -24,6 +28,7 @@ const WebhookEventSchema = new Schema<IWebhookEvent>(
     eventType: { type: String, required: true },
     action: { type: String },
     installationId: { type: Number },
+    organizationId: { type: Schema.Types.ObjectId, ref: "Organization" },
     repositoryFullName: { type: String },
     githubRepoId: { type: Number },
     signatureVerified: { type: Boolean, required: true, default: false },
@@ -33,6 +38,9 @@ const WebhookEventSchema = new Schema<IWebhookEvent>(
       enum: ["RECEIVED", "QUEUED", "PROCESSED", "FAILED", "IGNORED"],
       default: "RECEIVED",
     },
+    publishedToQueue: { type: Boolean, default: false },
+    publishedAt: { type: Date },
+    queueMessageId: { type: String, default: null },
     retryCount: { type: Number, default: 0 },
     lastError: { type: String },
     processedAt: { type: Date },

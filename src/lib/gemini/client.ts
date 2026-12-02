@@ -8,7 +8,10 @@ export function isGeminiConfigured(): boolean {
   return Boolean(getEnv().GEMINI_API_KEY);
 }
 
-export function getGeminiClient(): GoogleGenAI {
+export function getGeminiClient(apiKeyOverride?: string): GoogleGenAI {
+  if (apiKeyOverride && apiKeyOverride.trim().length > 0) {
+    return new GoogleGenAI({ apiKey: apiKeyOverride.trim() });
+  }
   if (cachedClient) return cachedClient;
   const env = getEnv();
   if (!env.GEMINI_API_KEY) {
@@ -28,6 +31,7 @@ export interface GeminiGenerateOptions {
   model?: string;
   fallbackModel?: string;
   timeoutMs?: number;
+  apiKeyOverride?: string;
 }
 
 export interface GeminiGenerateResult {
@@ -85,7 +89,7 @@ export async function generateStructuredJsonWithGemini(
   options: GeminiGenerateOptions
 ): Promise<GeminiGenerateResult> {
   const env = getEnv();
-  const client = getGeminiClient();
+  const client = getGeminiClient(options.apiKeyOverride);
   const primaryModel = options.model || env.GEMINI_MODEL || "gemini-2.5-flash";
   const fallbackModel = options.fallbackModel || env.GEMINI_FALLBACK_MODEL;
   const timeoutMs = options.timeoutMs ?? 45_000;

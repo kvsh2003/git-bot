@@ -395,11 +395,11 @@ export async function runFullIntegrationVerification(options?: {
     }
   }
 
-  // 12. Background Worker & Durable MongoDB Job Queue Verification
+  // 12. Serverless Vercel Queues & Durable MongoDB Outbox Verification
   if (!dbHealth.connected) {
     services.push({
       key: "background_worker",
-      name: "Background Worker & MongoDB Job Queue",
+      name: "Serverless Queues & MongoDB Outbox",
       status: "NOT TESTED",
       summary: "Skipped because MongoDB connection failed",
     });
@@ -413,6 +413,7 @@ export async function runFullIntegrationVerification(options?: {
         idempotencyKey: testKey,
         priority: 1,
         payload: { probe: true },
+        skipQueuePublish: true,
       });
       const acquired = await acquireNextJob(probeWorkerId, ["PERIODIC_RECONCILIATION"]);
       const leaseRenewed = acquired
@@ -429,6 +430,25 @@ export async function runFullIntegrationVerification(options?: {
         SystemSettingsModel.findOne({ key: "global" }).lean(),
       ]);
 
+      const isGitHubActionsMode = env.JOB_PROCESSOR === "github-actions";
+      const isVercelMode = env.JOB_PROCESSOR === "vercel";
+      const cronConfigured = Boolean(env.CRON_SECRET && env.CRON_SECRET.length >= 16);
+      const centralRepoConfigured = Boolean(env.CENTRAL_WORKER_REPOSITORY);
+      const automationWorkflowPresent = fs.existsSync(
+        /*turbopackIgnore: true*/ path.resolve(
+          /*turbopackIgnore: true*/ process.cwd(),
+          ".github/workflows/automation-worker.yml"
+        )
+      );
+      const recoveryWorkflowPresent = fs.existsSync(
+        /*turbopackIgnore: true*/ path.resolve(
+          /*turbopackIgnore: true*/ process.cwd(),
+          ".github/workflows/recovery-worker.yml"
+        )
+      );
+      const vercelConfigPresent = fs.existsSync(
+        /*turbopackIgnore: true*/ path.resolve(/*turbopackIgnore: true*/ process.cwd(), "vercel.json")
+      );
       const workerAlive = settings?.workerHeartbeatAt
         ? Date.now() - new Date(settings.workerHeartbeatAt).getTime() < 90_000
         : false;
@@ -436,26 +456,48 @@ export async function runFullIntegrationVerification(options?: {
       const queueOk = Boolean(created && acquired && leaseRenewed);
       services.push({
         key: "background_worker",
-        name: "Background Worker & MongoDB Job Queue",
+        name: isGitHubActionsMode
+          ? "Zero-Cost Worker (GitHub Actions + MongoDB Queue)"
+          : isVercelMode
+            ? "Serverless Queues (Vercel Queues + MongoDB Outbox)"
+            : "Background Worker & MongoDB Job Queue",
         status: queueOk ? "CONNECTED" : "FAILED",
         summary: queueOk
-          ? `Durable queue atomic enqueue/acquire/lease/complete verified; standalone worker daemon is ${workerAlive ? "RUNNING" : "NOT RUNNING (start via npm run dev:worker or npm run worker)"}`
+          ? isGitHubActionsMode
+            ? `Zero-cost GitHub Actions worker active (centralRepo=${env.CENTRAL_WORKER_REPOSITORY || "unset"}, workflows=${automationWorkflowPresent && recoveryWorkflowPresent ? "present" : "missing"}, FREE_TIER_MODE=${env.FREE_TIER_MODE}); MongoDB atomic queue verified`
+            : isVercelMode
+              ? `Vercel Queues serverless mode active (vercel.json=${vercelConfigPresent ? "present" : "missing"}, CRON_SECRET=${cronConfigured ? "configured" : "unset"}); MongoDB outbox atomic lifecycle verified`
+              : `Durable queue atomic enqueue/acquire/lease/complete verified; local worker is ${workerAlive ? "RUNNING" : "NOT RUNNING"}`
           : "Queue lifecycle self-test did not acquire probe job",
         details: {
+          jobProcessor: env.JOB_PROCESSOR,
+          freeTierMode: env.FREE_TIER_MODE,
+          centralWorkerRepository: env.CENTRAL_WORKER_REPOSITORY || null,
+          automationWorkflowPresent,
+          recoveryWorkflowPresent,
+          vercelConfigPresent,
+          cronSecretConfigured: cronConfigured,
           queueLifecycleVerified: queueOk,
+          lastWebhookProcessedAt: settings?.lastWebhookProcessedAt ?? null,
+          lastReconciliationAt: settings?.lastReconciliationAt ?? null,
+          lastWorkerCompletedAt: settings?.githubActionsDispatch?.lastWorkerCompletedAt ?? null,
           workerDaemonAlive: workerAlive,
-          lastWorkerHeartbeatAt: settings?.workerHeartbeatAt ?? null,
           queueHealth,
         },
-        troubleshooting: !workerAlive
-          ? "Start the durable background worker in a separate process using `npm run dev:worker` (dev) or `npm run worker` (production)."
-          : undefined,
+        troubleshooting:
+          isGitHubActionsMode && !centralRepoConfigured
+            ? "Set CENTRAL_WORKER_REPOSITORY=owner/repo in Vercel Environment Variables so webhooks automatically trigger .github/workflows/automation-worker.yml."
+            : isVercelMode && !cronConfigured
+              ? "Set CRON_SECRET (at least 16 random characters) in Vercel Environment Variables to protect /api/cron/reconcile."
+              : !isGitHubActionsMode && !isVercelMode && !workerAlive
+                ? "Set JOB_PROCESSOR=github-actions for zero-cost serverless deployment, or start local dev worker with `npm run dev:worker`."
+                : undefined,
       });
     } catch (err) {
       await BackgroundJobModel.deleteOne({ idempotencyKey: testKey }).catch(() => {});
       services.push({
         key: "background_worker",
-        name: "Background Worker & MongoDB Job Queue",
+        name: "Serverless Queues & MongoDB Outbox",
         status: "FAILED",
         summary: sanitizeErrorMessage(err instanceof Error ? err.message : String(err)),
       });

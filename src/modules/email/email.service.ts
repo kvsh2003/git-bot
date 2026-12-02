@@ -21,6 +21,91 @@ export function isSmtpConfigured(): boolean {
   return Boolean(env.SMTP_HOST && env.SMTP_USER && env.SMTP_PASSWORD);
 }
 
+export function isHttpEmailProviderConfigured(): boolean {
+  const env = getEnv();
+  return Boolean(env.EMAIL_HTTP_PROVIDER_URL && env.EMAIL_HTTP_PROVIDER_API_KEY);
+}
+
+export function isAnyEmailTransportConfigured(): boolean {
+  return isSmtpConfigured() || isHttpEmailProviderConfigured();
+}
+
+export async function sendViaHttpEmailProvider(input: {
+  from: string;
+  to: string;
+  subject: string;
+  html: string;
+  text: string;
+}): Promise<{ messageId: string }> {
+  const env = getEnv();
+  if (!env.EMAIL_HTTP_PROVIDER_URL || !env.EMAIL_HTTP_PROVIDER_API_KEY) {
+    throw new Error("HTTPS email provider fallback is not configured");
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12_000);
+  if (typeof timeout.unref === "function") timeout.unref();
+
+  try {
+    const res = await fetch(env.EMAIL_HTTP_PROVIDER_URL, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${env.EMAIL_HTTP_PROVIDER_API_KEY}`,
+      },
+      body: JSON.stringify({
+        from: input.from,
+        to: [input.to],
+        subject: input.subject,
+        html: input.html,
+        text: input.text,
+      }),
+      signal: controller.signal,
+    });
+
+    if (!res.ok) {
+      const bodyText = await res.text().catch(() => "");
+      throw new Error(
+        `HTTPS email provider responded with HTTP ${res.status}: ${bodyText.slice(0, 300)}`
+      );
+    }
+
+    const data = (await res.json().catch(() => ({}))) as {
+      id?: string;
+      messageId?: string;
+    };
+    return {
+      messageId: data.id || data.messageId || `http-email-${Date.now()}`,
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+
+export async function getEmailsSentTodayCount(): Promise<number> {
+  const startOfUtcDay = new Date();
+  startOfUtcDay.setUTCHours(0, 0, 0, 0);
+  return EmailNotificationModel.countDocuments({
+    status: "SENT",
+    sentAt: { $gte: startOfUtcDay },
+  });
+}
+
+export async function isDailyEmailLimitReached(maxDailyEmails?: number): Promise<{
+  reached: boolean;
+  sentToday: number;
+  limit: number;
+}> {
+  const env = getEnv();
+  const limit = maxDailyEmails ?? env.MAX_DAILY_EMAILS;
+  const sentToday = await getEmailsSentTodayCount();
+  return {
+    reached: sentToday >= limit,
+    sentToday,
+    limit,
+  };
+}
 
 export function createSmtpTransporter(): Transporter {
   const env = getEnv();
@@ -485,7 +570,10 @@ export async function sendDeveloperPRNotification(input: {
     (settings?.emailNotificationsGlobalEnabled ?? env.EMAIL_NOTIFICATIONS_ENABLED) ||
     Boolean(input.transportOverride);
 
-  if (!emailGlobalEnabled || (!input.transportOverride && !isSmtpConfigured())) {
+  if (
+    !emailGlobalEnabled ||
+    (!input.transportOverride && !isAnyEmailTransportConfigured())
+  ) {
     await EmailNotificationModel.create({
       organizationId: repo.organizationId,
       repositoryId: repo._id,
@@ -497,9 +585,38 @@ export async function sendDeveloperPRNotification(input: {
       deduplicationKey: dedupKey,
       subject: rendered.subject,
       status: "UNAVAILABLE",
-      errorMessage: "SMTP email delivery is disabled or not configured.",
+      errorMessage: "Email delivery (SMTP and HTTPS fallback) is disabled or not configured.",
     });
-    return { status: "UNAVAILABLE", error: "SMTP email delivery is disabled or unconfigured" };
+    return { status: "UNAVAILABLE", error: "Email delivery is disabled or unconfigured" };
+  }
+
+  // Enforce daily free-tier Gmail SMTP sending cap (never exceed configured daily limit)
+  const dailyEmailCap = settings?.freeTierLimits?.maxDailyEmails ?? env.MAX_DAILY_EMAILS;
+  if (!input.transportOverride && (settings?.freeTierLimits?.freeTierMode ?? env.FREE_TIER_MODE)) {
+    const emailBudget = await isDailyEmailLimitReached(dailyEmailCap);
+    if (emailBudget.reached) {
+      await EmailNotificationModel.create({
+        organizationId: repo.organizationId,
+        repositoryId: repo._id,
+        pullRequestId: pr._id,
+        developerId: developer?._id,
+        recipientUsername: pr.authorUsername,
+        recipientEmail: verifiedEmail,
+        templateType: input.templateType,
+        deduplicationKey: dedupKey,
+        subject: rendered.subject,
+        status: "SKIPPED",
+        errorMessage: `Daily free-tier email limit reached (${emailBudget.sentToday}/${emailBudget.limit}); notification retained on GitHub PR.`,
+      });
+      logger.warn(
+        { sentToday: emailBudget.sentToday, limit: emailBudget.limit },
+        "Daily Gmail SMTP free-tier limit reached; skipping email delivery"
+      );
+      return {
+        status: "SKIPPED",
+        error: `Daily email sending limit (${emailBudget.sentToday}/${emailBudget.limit}) reached`,
+      };
+    }
   }
 
   const record = await EmailNotificationModel.create({
@@ -516,30 +633,69 @@ export async function sendDeveloperPRNotification(input: {
   });
 
   try {
-    const transporter = input.transportOverride ?? createSmtpTransporter();
-    const info = await transporter.sendMail({
-      from: env.EMAIL_FROM,
-      to: verifiedEmail,
-      subject: rendered.subject,
-      html: rendered.html,
-      text: rendered.text,
-    });
+    let messageId: string | undefined;
+
+    if (input.transportOverride || isSmtpConfigured()) {
+      try {
+        const transporter = input.transportOverride ?? createSmtpTransporter();
+        const info = await transporter.sendMail({
+          from: env.EMAIL_FROM,
+          to: verifiedEmail,
+          subject: rendered.subject,
+          html: rendered.html,
+          text: rendered.text,
+        });
+        messageId = info.messageId;
+      } catch (smtpErr) {
+        if (!input.transportOverride && isHttpEmailProviderConfigured()) {
+          logger.warn(
+            {
+              err: smtpErr instanceof Error ? smtpErr.message : String(smtpErr),
+              recipientUsername: pr.authorUsername,
+            },
+            "SMTP delivery failed on serverless runtime; falling back to HTTPS email provider"
+          );
+          const httpInfo = await sendViaHttpEmailProvider({
+            from: env.EMAIL_FROM,
+            to: verifiedEmail,
+            subject: rendered.subject,
+            html: rendered.html,
+            text: rendered.text,
+          });
+          messageId = httpInfo.messageId;
+        } else {
+          throw smtpErr;
+        }
+      }
+    } else if (isHttpEmailProviderConfigured()) {
+      const httpInfo = await sendViaHttpEmailProvider({
+        from: env.EMAIL_FROM,
+        to: verifiedEmail,
+        subject: rendered.subject,
+        html: rendered.html,
+        text: rendered.text,
+      });
+      messageId = httpInfo.messageId;
+    }
 
     await EmailNotificationModel.updateOne(
       { _id: record._id },
       {
         $set: {
           status: "SENT",
-          messageId: info.messageId,
+          messageId,
           sentAt: new Date(),
         },
       }
     );
 
-    return { status: "SENT", messageId: info.messageId };
+    return { status: "SENT", messageId };
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
-    logger.error({ err: errMsg, recipientUsername: pr.authorUsername }, "SMTP email delivery failed");
+    logger.error(
+      { err: errMsg, recipientUsername: pr.authorUsername },
+      "Email notification delivery failed"
+    );
 
     await EmailNotificationModel.updateOne(
       { _id: record._id },

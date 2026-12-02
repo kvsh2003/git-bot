@@ -55,12 +55,23 @@ vi.mock("@/modules/audit/audit.service", () => ({
 }));
 
 const webhookCreateMock = vi.fn();
+const webhookUpdateMock = vi.fn();
 vi.mock("@/models", () => ({
-  WebhookEventModel: { create: (...args: unknown[]) => webhookCreateMock(...args) },
+  WebhookEventModel: {
+    create: (...args: unknown[]) => webhookCreateMock(...args),
+    updateOne: (...args: unknown[]) => webhookUpdateMock(...args),
+  },
+  OrganizationModel: {},
   RepositoryModel: {},
   PullRequestModel: {},
+  SystemSettingsModel: {},
 }));
-const enqueueMock = vi.fn().mockResolvedValue({ job: { _id: "job1" }, created: true });
+const enqueueMock = vi.fn().mockResolvedValue({
+  job: { _id: "job1" },
+  created: true,
+  publishedToQueue: true,
+  queueMessageId: "msg-1",
+});
 vi.mock("@/lib/queue/job-queue", () => ({
   enqueueJob: (...args: unknown[]) => enqueueMock(...args),
 }));

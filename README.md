@@ -6,12 +6,12 @@
 
 - **Centralized GitHub App Bot**: Connects personal accounts and GitHub organizations using short-lived installation access tokens (`@octokit/app` + `@octokit/rest`) with automatic existing & newly created repository synchronization and periodic reconciliation.
 - **HMAC-Verified Durable Webhook Pipeline**: Public `POST /api/webhooks/github` validates raw body `X-Hub-Signature-256` in constant time, deduplicates deliveries by `X-GitHub-Delivery`, persists events durably to MongoDB, and dispatches asynchronous jobs without running heavy AI or Git tasks inside HTTP handlers.
-- **Deterministic Merge Conflict Detection**: Evaluates GitHub mergeability first (with controlled retry for `null`/`unknown` states) and optionally runs isolated, hardened `git` merge simulations (`execFile` argument arrays, disabled hooks/submodules/credential helpers, automatic workspace cleanup). Never fabricates conflicting file names.
+- **Deterministic Serverless Conflict Detection**: Evaluates GitHub REST & GraphQL mergeability (`CLEAN`, `DIRTY`, `BEHIND`, `DRAFT`, `UNSTABLE`, `BLOCKED`, `UNKNOWN`) with delayed retries for unknown states — zero dependency on a local `git` executable in Vercel Functions. Never fabricates conflicting filenames.
 - **Google Gemini AI Code Review (`@google/genai`)**: Configurable primary & fallback models, secret redaction, sensitive file exclusion, private repository admin approval gate, prompt-injection isolation, Zod-validated structured JSON output, diff line verification, commit-SHA caching, daily token budgets, and cost estimation.
 - **Deterministic Security Scanner**: Separates deterministic secret & static security findings (merge-blocking) from advisory AI suggestions.
 - **Safe Policy-Enforced Merge Engine**: Four automation modes (defaulting to `MONITORING_ONLY`), explicit admin auto-merge approval, fresh GitHub re-verification + strict `head_sha` matching, native GitHub auto-merge/merge-queue support, and a global Emergency Kill Switch.
-- **Verified Developer Email Notifications**: Nodemailer SMTP alerts with responsive HTML templates (omitting confidential code) sent only to verified developer emails with deduplication and GitHub fallback.
-- **MongoDB-Backed Durable Job Queue**: Atomic `findOneAndUpdate` leases, per-PR lock serialization, worker heartbeats, stale-lease recovery, exponential backoff, and dead-letter queue management — **zero Redis/BullMQ dependency**.
+- **Verified Developer Email Notifications**: Async queued Nodemailer SMTP alerts (with optional HTTPS email-provider fallback) using responsive HTML templates (omitting confidential code) sent only to verified developer emails with deduplication.
+- **Zero-Cost Serverless Architecture (Vercel Hobby + GitHub Actions + MongoDB Atlas Free Tier)**: Persists webhooks and jobs durably in MongoDB and dispatches finite bounded GitHub Actions worker runs (`npm run worker:once`, `npm run worker:recover`) with burst coalescing, configurable hard free-tier limits, hourly scheduled recovery, and a Dashboard **Free Tier Usage** monitor — **zero Railway, VPS, Docker, Redis, BullMQ, or paid worker hosting required**.
 - **Enterprise Dashboard & RBAC**: Auth.js v5 (invite-only GitHub OAuth + Staff Credentials), 5-tier RBAC (`SUPER_ADMIN`, `ADMIN`, `DEVOPS_MANAGER`, `DEVELOPER`, `VIEWER`), tenant isolation, light/dark modes, `Cmd+K` global search, and Recharts analytics.
 
 ---
@@ -59,10 +59,11 @@ npm run dev:worker
 | Command | Description |
 | :--- | :--- |
 | `npm run dev` | Start Next.js development server (`http://localhost:3000`) |
-| `npm run dev:worker` | Start TypeScript background worker with hot reload (`tsx watch`) |
-| `npm run build` | Build Next.js standalone production app + compile production worker (`dist/worker.cjs`) |
+| `npm run worker:once` | Run bounded finite MongoDB job batch (used by GitHub Actions automation worker) |
+| `npm run worker:recover` | Run reconciliation + bounded job recovery batch (used by hourly GitHub Actions recovery worker) |
+| `npm run dev:worker` | Optional local development worker (`JOB_PROCESSOR=mongo_worker`) — not required on Vercel |
+| `npm run build` | Build Next.js production app for Vercel (`next build`) |
 | `npm run start` | Run compiled Next.js production server |
-| `npm run worker` | Run compiled production worker (`node dist/worker.cjs`, no dev deps needed) |
 | `npm run lint` | Run ESLint across the codebase |
 | `npm run typecheck` | Run strict TypeScript check (`tsc --noEmit`) |
 | `npm run test` | Run Vitest unit & integration test suite |
@@ -74,6 +75,8 @@ npm run dev:worker
 
 ## Documentation
 
+- [Zero-Cost Serverless Deployment Guide (Vercel Hobby + GitHub Actions)](docs/zero-cost-deployment.md) *(Note: GitHub Actions Secrets use `BOT_APP_ID`, `BOT_APP_SLUG`, `BOT_APP_PRIVATE_KEY`, and optional `BOT_WEBHOOK_SECRET` mapped to `GITHUB_APP_*`; Vercel & local `.env` keep `GITHUB_APP_*` unchanged)*
+- [Vercel Pro & Queues Deployment Guide](docs/vercel-deployment.md)
 - [Architecture Overview](docs/architecture.md)
 - [GitHub App & OAuth Setup](docs/github-app-setup.md)
 - [Google Gemini AI Setup](docs/gemini-setup.md)

@@ -8,6 +8,10 @@ import { PullRequestModel } from "@/models";
 import { executeSafeMerge } from "@/modules/merge-engine/merge.service";
 import { apiSuccess, AppError, getCorrelationId, handleRouteError } from "@/lib/api/response";
 
+export const runtime = "nodejs";
+export const maxDuration = 60;
+export const dynamic = "force-dynamic";
+
 export async function POST(
   req: NextRequest,
   context: { params: Promise<{ id: string }> }

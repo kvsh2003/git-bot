@@ -6,6 +6,7 @@ import { recordAuditLog } from "@/modules/audit/audit.service";
 import { apiSuccess, getCorrelationId, handleRouteError } from "@/lib/api/response";
 
 export const runtime = "nodejs";
+export const maxDuration = 60;
 export const dynamic = "force-dynamic";
 
 const verifyBodySchema = z

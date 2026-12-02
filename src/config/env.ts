@@ -8,6 +8,16 @@ const booleanString = z
   })
   .default(false);
 
+const booleanStringDefaultTrue = z
+  .union([z.boolean(), z.string()])
+  .transform((val) => {
+    if (typeof val === "boolean") return val;
+    const lower = val.trim().toLowerCase();
+    if (lower === "") return true;
+    return lower === "true" || lower === "1";
+  })
+  .default(true);
+
 const trimmedOptional = z
   .string()
   .optional()
@@ -16,6 +26,11 @@ const trimmedOptional = z
 
 export const envSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
+  VERCEL: trimmedOptional,
+  VERCEL_ENV: z.enum(["production", "preview", "development", ""]).optional().default(""),
+  VERCEL_URL: trimmedOptional,
+  VERCEL_REGION: trimmedOptional,
+
   APP_NAME: z.string().trim().min(1).default("Kaishi AI DevOps"),
   APP_URL: z.string().trim().url().default("http://localhost:3000"),
 
@@ -38,6 +53,7 @@ export const envSchema = z.object({
     .default("http://localhost:3000"),
   AUTH_GITHUB_ID: trimmedOptional,
   AUTH_GITHUB_SECRET: trimmedOptional,
+  SUPER_ADMIN_GITHUB_USER_ID: trimmedOptional,
 
   GITHUB_APP_ID: trimmedOptional,
   GITHUB_APP_SLUG: trimmedOptional,
@@ -50,6 +66,7 @@ export const envSchema = z.object({
   GEMINI_FALLBACK_MODEL: z.string().trim().optional().default("gemini-2.5-pro"),
   GEMINI_MAX_INPUT_TOKENS: z.coerce.number().int().positive().default(20000),
   GEMINI_DAILY_TOKEN_LIMIT: z.coerce.number().int().positive().default(100000),
+  MAX_DAILY_GEMINI_REQUESTS: z.coerce.number().int().positive().default(200),
 
   SMTP_HOST: trimmedOptional,
   SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(587),
@@ -62,8 +79,31 @@ export const envSchema = z.object({
     .optional()
     .default("Kaishi AI DevOps <noreply@example.com>"),
   SMTP_TEST_RECIPIENT: trimmedOptional,
+  EMAIL_HTTP_PROVIDER_URL: trimmedOptional,
+  EMAIL_HTTP_PROVIDER_API_KEY: trimmedOptional,
+  MAX_DAILY_EMAILS: z.coerce.number().int().positive().default(100),
 
   ENCRYPTION_MASTER_KEY: trimmedOptional,
+
+  JOB_PROCESSOR: z
+    .enum(["github-actions", "vercel", "mongo_worker"])
+    .default("github-actions"),
+  CENTRAL_WORKER_REPOSITORY: trimmedOptional,
+  CENTRAL_WORKER_INSTALLATION_ID: trimmedOptional,
+  CENTRAL_WORKER_DISPATCH_TOKEN: trimmedOptional,
+  FREE_TIER_MODE: booleanStringDefaultTrue,
+  MAX_JOBS_PER_RUN: z.coerce.number().int().min(1).max(100).default(10),
+  MAX_WORKER_RUNTIME_SECONDS: z.coerce.number().int().min(30).max(900).default(180),
+  MAX_DAILY_WORKER_RUNS: z.coerce.number().int().min(1).max(500).default(20),
+  GITHUB_ACTIONS_MONTHLY_MINUTES_BUDGET: z.coerce
+    .number()
+    .int()
+    .min(60)
+    .max(50000)
+    .default(1800),
+  MONGODB_STORAGE_SOFT_LIMIT_MB: z.coerce.number().int().min(50).max(5120).default(450),
+  CRON_SECRET: trimmedOptional,
+  ALLOW_PREVIEW_AUTOMATION: booleanString,
 
   AUTO_MERGE_ENABLED: booleanString,
   AI_REVIEW_ENABLED: booleanString,
@@ -101,6 +141,16 @@ export function getEnv(): EnvConfig {
   }
   cachedEnv = parsed.data;
   return cachedEnv;
+}
+
+export function isPreviewDeploymentBlocked(): boolean {
+  const env = getEnv();
+  return env.VERCEL_ENV === "preview" && !env.ALLOW_PREVIEW_AUTOMATION;
+}
+
+export function isRunningOnVercel(): boolean {
+  const env = getEnv();
+  return Boolean(env.VERCEL || env.VERCEL_ENV);
 }
 
 export function validateEnvSafe(): {
@@ -150,7 +200,11 @@ export interface IntegrationReadiness {
   githubWebhook: boolean;
   gemini: boolean;
   smtp: boolean;
+  emailHttpFallback: boolean;
   encryption: boolean;
+  githubActionsWorker: boolean;
+  vercelQueues: boolean;
+  cronSecret: boolean;
 }
 
 export function getIntegrationReadiness(): IntegrationReadiness {
@@ -166,6 +220,12 @@ export function getIntegrationReadiness(): IntegrationReadiness {
     githubWebhook: Boolean(env.GITHUB_WEBHOOK_SECRET),
     gemini: Boolean(env.GEMINI_API_KEY),
     smtp: Boolean(env.SMTP_HOST && env.SMTP_USER && env.SMTP_PASSWORD),
+    emailHttpFallback: Boolean(env.EMAIL_HTTP_PROVIDER_URL && env.EMAIL_HTTP_PROVIDER_API_KEY),
     encryption: Boolean(env.ENCRYPTION_MASTER_KEY && env.ENCRYPTION_MASTER_KEY.length >= 32),
+    githubActionsWorker: Boolean(
+      env.JOB_PROCESSOR === "github-actions" && env.CENTRAL_WORKER_REPOSITORY
+    ),
+    vercelQueues: env.JOB_PROCESSOR === "vercel",
+    cronSecret: Boolean(env.CRON_SECRET && env.CRON_SECRET.length >= 16),
   };
 }

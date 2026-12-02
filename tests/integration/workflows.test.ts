@@ -167,25 +167,34 @@ describe("Durable MongoDB Job Queue Recovery & Idempotency", () => {
   });
 
   it("recovers expired worker leases and moves exhausted jobs to DEAD_LETTER", async () => {
-    const { recoverStaleJobs } = await import("@/lib/queue/job-queue");
-    mockFindJobs.mockResolvedValueOnce([
-      { _id: "job-retryable", attempts: 2, maxAttempts: 5 },
-      { _id: "job-exhausted", attempts: 5, maxAttempts: 5 },
-    ]);
-    mockUpdateJob.mockResolvedValue({ modifiedCount: 1 });
+    const prevProcessor = process.env.JOB_PROCESSOR;
+    process.env.JOB_PROCESSOR = "mongo_worker";
+    const { resetEnvCache } = await import("@/config/env");
+    resetEnvCache();
+    try {
+      const { recoverStaleJobs } = await import("@/lib/queue/job-queue");
+      mockFindJobs.mockResolvedValueOnce([
+        { _id: "job-retryable", attempts: 2, maxAttempts: 5 },
+        { _id: "job-exhausted", attempts: 5, maxAttempts: 5 },
+      ]);
+      mockUpdateJob.mockResolvedValue({ modifiedCount: 1 });
 
-    const count = await recoverStaleJobs();
-    expect(count).toBe(2);
-    expect(mockUpdateJob).toHaveBeenNthCalledWith(
-      1,
-      expect.objectContaining({ _id: "job-retryable" }),
-      expect.objectContaining({ $set: expect.objectContaining({ status: "PENDING" }) })
-    );
-    expect(mockUpdateJob).toHaveBeenNthCalledWith(
-      2,
-      expect.objectContaining({ _id: "job-exhausted" }),
-      expect.objectContaining({ $set: expect.objectContaining({ status: "DEAD_LETTER" }) })
-    );
+      const count = await recoverStaleJobs();
+      expect(count).toBe(2);
+      expect(mockUpdateJob).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ _id: "job-retryable" }),
+        expect.objectContaining({ $set: expect.objectContaining({ status: "PENDING" }) })
+      );
+      expect(mockUpdateJob).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ _id: "job-exhausted" }),
+        expect.objectContaining({ $set: expect.objectContaining({ status: "DEAD_LETTER" }) })
+      );
+    } finally {
+      process.env.JOB_PROCESSOR = prevProcessor;
+      resetEnvCache();
+    }
   });
 });
 

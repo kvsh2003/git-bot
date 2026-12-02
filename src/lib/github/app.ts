@@ -27,14 +27,33 @@ export function resolveGitHubPrivateKeyPath(): string | null {
     : path.resolve(/*turbopackIgnore: true*/ process.cwd(), env.GITHUB_APP_PRIVATE_KEY_PATH);
 }
 
+export function normalizePrivateKeyPem(raw: string): string {
+  const trimmed = raw.trim().replace(/^["']|["']$/g, "");
+  if (trimmed.includes("BEGIN") && trimmed.includes("PRIVATE KEY")) {
+    return trimmed.replace(/\\n/g, "\n").trim();
+  }
+  // Support base64-encoded PEM stored in Vercel Environment Variables
+  try {
+    const decoded = Buffer.from(trimmed, "base64").toString("utf8").trim();
+    if (decoded.includes("BEGIN") && decoded.includes("PRIVATE KEY")) {
+      return decoded.replace(/\\n/g, "\n").trim();
+    }
+  } catch {
+    // Fall through to raw trimmed value
+  }
+  return trimmed.replace(/\\n/g, "\n").trim();
+}
+
 export function loadGitHubPrivateKey(): string | null {
   const env = getEnv();
   if (env.GITHUB_APP_PRIVATE_KEY && env.GITHUB_APP_PRIVATE_KEY.trim().length > 0) {
-    return env.GITHUB_APP_PRIVATE_KEY.replace(/\\n/g, "\n").trim();
+    return normalizePrivateKeyPem(env.GITHUB_APP_PRIVATE_KEY);
   }
   const resolved = resolveGitHubPrivateKeyPath();
   if (resolved && fs.existsSync(/*turbopackIgnore: true*/ resolved)) {
-    return fs.readFileSync(/*turbopackIgnore: true*/ resolved, "utf8").trim();
+    return normalizePrivateKeyPem(
+      fs.readFileSync(/*turbopackIgnore: true*/ resolved, "utf8")
+    );
   }
   return null;
 }
